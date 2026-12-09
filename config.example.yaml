@@ -1,0 +1,6 @@
+listen: 127.0.0.1:3128
+audit_log: ""          # empty: stderr
+allow:
+  - host: api.anthropic.com
+  - host: api.github.com
+  - host: github.com

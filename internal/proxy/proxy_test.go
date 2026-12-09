@@ -1,0 +1,146 @@
+package proxy
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+)
+
+// upstream counts the requests that reach it, so a test can prove that a
+// denied request never left the proxy (the point of an egress allowlist).
+func upstream(t *testing.T, tls bool) (*httptest.Server, *atomic.Int32) {
+	var hits atomic.Int32
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		if r.Header.Get("Proxy-Authorization") != "" {
+			t.Error("Proxy-Authorization leaked to upstream")
+		}
+		io.WriteString(w, "ok")
+	})
+	var s *httptest.Server
+	if tls {
+		s = httptest.NewTLSServer(h)
+	} else {
+		s = httptest.NewServer(h)
+	}
+	t.Cleanup(s.Close)
+	return s, &hits
+}
+
+func start(t *testing.T, hosts ...string) (*httptest.Server, *bytes.Buffer) {
+	var audit bytes.Buffer
+	p := httptest.NewServer(New(hosts, slog.New(slog.NewJSONHandler(&audit, nil))))
+	t.Cleanup(p.Close)
+	return p, &audit
+}
+
+func client(proxyURL string, base *http.Client) *http.Client {
+	u, _ := url.Parse(proxyURL)
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	if base != nil {
+		tr.TLSClientConfig = base.Transport.(*http.Transport).TLSClientConfig
+	}
+	tr.Proxy = http.ProxyURL(u)
+	return &http.Client{Transport: tr}
+}
+
+func auditLines(t *testing.T, b *bytes.Buffer) []map[string]any {
+	var out []map[string]any
+	for _, l := range strings.Split(strings.TrimSpace(b.String()), "\n") {
+		if l == "" {
+			continue
+		}
+		var m map[string]any
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("audit line is not JSON: %q", l)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func TestAllowedHostHTTPAndHTTPS(t *testing.T) {
+	for _, useTLS := range []bool{false, true} {
+		up, hits := upstream(t, useTLS)
+		p, audit := start(t, "127.0.0.1")
+		var base *http.Client
+		if useTLS {
+			base = up.Client()
+		}
+		resp, err := client(p.URL, base).Get(up.URL + "/x")
+		if err != nil {
+			t.Fatalf("tls=%v: %v", useTLS, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || string(body) != "ok" || hits.Load() != 1 {
+			t.Fatalf("tls=%v: status=%d body=%q hits=%d", useTLS, resp.StatusCode, body, hits.Load())
+		}
+		lines := auditLines(t, audit)
+		if len(lines) != 1 || lines[0]["decision"] != "allow" {
+			t.Fatalf("tls=%v: audit=%v", useTLS, lines)
+		}
+	}
+}
+
+func TestDeniedHostNeverReachesUpstream(t *testing.T) {
+	for _, useTLS := range []bool{false, true} {
+		up, hits := upstream(t, useTLS)
+		p, audit := start(t, "api.anthropic.com") // 127.0.0.1 is not allowed
+		var base *http.Client
+		if useTLS {
+			base = up.Client()
+		}
+		resp, err := client(p.URL, base).Get(up.URL)
+		if useTLS {
+			// Go's client reports a refused CONNECT as an error.
+			if err == nil || !strings.Contains(err.Error(), "Forbidden") {
+				t.Fatalf("tls: want Forbidden error, got resp=%v err=%v", resp, err)
+			}
+		} else {
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("status=%d, want 403", resp.StatusCode)
+			}
+		}
+		if hits.Load() != 0 {
+			t.Fatalf("tls=%v: denied request reached upstream %d times", useTLS, hits.Load())
+		}
+		lines := auditLines(t, audit)
+		if len(lines) != 1 || lines[0]["decision"] != "deny" || lines[0]["host"] != "127.0.0.1" {
+			t.Fatalf("tls=%v: audit=%v", useTLS, lines)
+		}
+	}
+}
+
+func TestHostMatchIsCaseInsensitive(t *testing.T) {
+	p := New([]string{"API.GitHub.com"}, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if !p.allowed["api.github.com"] {
+		t.Fatal("config hostnames must match regardless of case, as DNS does")
+	}
+}
+
+func TestAuditNeverContainsHeaders(t *testing.T) {
+	up, _ := upstream(t, false)
+	p, audit := start(t, "127.0.0.1")
+	req, _ := http.NewRequest("GET", up.URL+"/repos", nil)
+	req.Header.Set("Authorization", "Bearer secret-token-value")
+	resp, err := client(p.URL, nil).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if strings.Contains(audit.String(), "secret-token-value") {
+		t.Fatal("audit log must never contain credentials")
+	}
+}
