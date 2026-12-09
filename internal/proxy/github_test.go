@@ -1,0 +1,238 @@
+package proxy
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/cgi"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/cdalar/sandbox-proxy/internal/ca"
+	"github.com/cdalar/sandbox-proxy/internal/config"
+)
+
+func TestGitHubRepoPaths(t *testing.T) {
+	repos := []string{"cdalar/onctl"}
+	cases := []struct {
+		host, path string
+		allow      bool
+		why        string
+	}{
+		{"api.github.com", "/repos/cdalar/onctl", true, "the repository itself"},
+		{"api.github.com", "/repos/cdalar/onctl/pulls/1", true, "a resource of the repository"},
+		{"api.github.com", "/repos/CDalar/ONCTL/issues", true, "GitHub names are case-insensitive"},
+		{"api.github.com", "/repos/cdalar/other/contents/x", false, "another repository"},
+		{"api.github.com", "/repos/cdalar/onctl-secret", false, "a prefix of an allowed name is another repository"},
+		{"api.github.com", "/graphql", false, "GraphQL carries the repository in the body"},
+		{"api.github.com", "/search/code", false, "search reaches across repositories"},
+		{"api.github.com", "/user/repos", false, "lists repositories the token can see"},
+		{"api.github.com", "/repos/cdalar/onctl/../../other/x", false, "dot segments could resolve elsewhere"},
+		{"api.github.com", "/repos/cdalar%2Fother/x", false, "an encoded slash could resolve elsewhere"},
+		{"api.github.com", "/repos//cdalar/onctl", false, "empty segments are not canonical"},
+		{"github.com", "/cdalar/onctl.git/info/refs", true, "git ref discovery"},
+		{"github.com", "/cdalar/onctl/info/refs", true, "git ref discovery without .git"},
+		{"github.com", "/cdalar/onctl.git/git-upload-pack", true, "fetch"},
+		{"github.com", "/cdalar/onctl.git/git-receive-pack", true, "push"},
+		{"github.com", "/cdalar/onctl.git/info/lfs/objects/batch", true, "LFS"},
+		{"github.com", "/cdalar/other.git/git-upload-pack", false, "another repository"},
+		{"github.com", "/cdalar/onctl", false, "the web UI is not git"},
+		{"github.com", "/login", false, "not a repository path"},
+	}
+	for _, c := range cases {
+		u, err := url.ParseRequestURI(c.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := githubRepo(c.host, u, repos) == ""; got != c.allow {
+			t.Errorf("%s%s: allowed=%v, want %v (%s)", c.host, c.path, got, c.allow, c.why)
+		}
+	}
+}
+
+// githubEnv runs the proxy with rules for api.github.com and github.com, whose
+// upstream connections all go to one local TLS server. That server records
+// each request and serves git repositories with git http-backend.
+type githubEnv struct {
+	proxyURL string
+	caPath   string
+	gitRoot  string
+	client   *http.Client
+	mu       sync.Mutex
+	seen     []string // "path auth" of each request the upstream received
+}
+
+func newGitHubEnv(t *testing.T) *githubEnv {
+	dir := t.TempDir()
+	e := &githubEnv{gitRoot: filepath.Join(dir, "git"), caPath: filepath.Join(dir, "ca.crt")}
+	secret := filepath.Join(dir, "token")
+	if err := os.WriteFile(secret, []byte("real-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	backend := &cgi.Handler{
+		Path: gitPath(t, "git-http-backend"),
+		Env:  []string{"GIT_PROJECT_ROOT=" + e.gitRoot, "GIT_HTTP_EXPORT_ALL=1"},
+	}
+	up := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		e.mu.Lock()
+		e.seen = append(e.seen, r.URL.Path+" "+r.Header.Get("Authorization"))
+		e.mu.Unlock()
+		if r.Host == "github.com" || strings.HasPrefix(r.Host, "github.com:") {
+			backend.ServeHTTP(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, "ok")
+	}))
+	t.Cleanup(up.Close)
+
+	root, err := ca.LoadOrCreate(e.caPath, filepath.Join(dir, "ca.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	repos := []string{"cdalar/onctl"}
+	rules := []config.Rule{
+		{Host: "api.github.com", GitHubRepos: repos,
+			Inject: &config.Inject{Header: "Authorization", Prefix: "Bearer ", FromFile: secret}},
+		{Host: "github.com", GitHubRepos: repos,
+			Inject: &config.Inject{BasicUser: "x-access-token", FromFile: secret}},
+	}
+	p := New(rules, root, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	upRoots := x509.NewCertPool()
+	upRoots.AddCert(up.Certificate())
+	upAddr := up.Listener.Addr().String()
+	p.transport = &http.Transport{
+		// Every upstream is the local server; its certificate is for example.com.
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, upAddr)
+		},
+		TLSClientConfig: &tls.Config{RootCAs: upRoots, ServerName: "example.com"},
+	}
+	ps := httptest.NewServer(p)
+	t.Cleanup(ps.Close)
+	e.proxyURL = ps.URL
+
+	sandboxRoots := x509.NewCertPool()
+	sandboxRoots.AddCert(root.Cert)
+	pu, _ := url.Parse(ps.URL)
+	e.client = &http.Client{Transport: &http.Transport{
+		Proxy:           http.ProxyURL(pu),
+		TLSClientConfig: &tls.Config{RootCAs: sandboxRoots},
+	}}
+	return e
+}
+
+func gitPath(t *testing.T, name string) string {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	out, err := exec.Command("git", "--exec-path").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(strings.TrimSpace(string(out)), name)
+}
+
+// git runs git as a sandbox would: through the proxy, trusting its CA, with
+// no credentials of its own.
+func (e *githubEnv) git(t *testing.T, dir string, args ...string) (string, error) {
+	home := t.TempDir()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	cmd.Env = []string{
+		"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_TERMINAL_PROMPT=0", "GIT_SSL_CAINFO=" + e.caPath,
+		"HTTPS_PROXY=" + e.proxyURL, "https_proxy=" + e.proxyURL, "NO_PROXY=", "no_proxy=",
+		"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
+		"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
+	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func (e *githubEnv) bareRepo(t *testing.T, name string) {
+	p := filepath.Join(e.gitRoot, name)
+	for _, args := range [][]string{
+		{"init", "-q", "--bare", "-b", "main", p},
+		{"-C", p, "config", "http.receivepack", "true"},
+	} {
+		if out, err := e.git(t, "", args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+}
+
+// The agent can clone and push its task's repository, authenticated by a
+// token it never sees, and cannot reach any other repository.
+func TestGitCloneAndPushOnlyAllowedRepo(t *testing.T) {
+	e := newGitHubEnv(t)
+	e.bareRepo(t, "cdalar/onctl.git")
+	e.bareRepo(t, "cdalar/other.git")
+	work := t.TempDir()
+
+	steps := [][]string{
+		{"clone", "-q", "https://github.com/cdalar/onctl.git", "onctl"},
+		{"-C", "onctl", "commit", "-q", "--allow-empty", "-m", "agent change"},
+		{"-C", "onctl", "push", "-q", "origin", "HEAD:main"},
+	}
+	for _, args := range steps {
+		if out, err := e.git(t, work, args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if out, err := e.git(t, work, "clone", "-q", "https://github.com/cdalar/other.git", "other"); err == nil {
+		t.Fatalf("clone of a repository outside the task succeeded:\n%s", out)
+	}
+
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("x-access-token:real-token"))
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.seen) == 0 {
+		t.Fatal("upstream saw no requests")
+	}
+	for _, s := range e.seen {
+		if strings.Contains(s, "/other.git") {
+			t.Errorf("request for a denied repository reached upstream: %s", s)
+		}
+		if !strings.HasSuffix(s, " "+want) {
+			t.Errorf("upstream request without the injected credential: %s", s)
+		}
+	}
+}
+
+func TestGitHubAPIThroughProxy(t *testing.T) {
+	e := newGitHubEnv(t)
+	cases := map[string]int{
+		"https://api.github.com/repos/cdalar/onctl/pulls": 200,
+		"https://api.github.com/repos/cdalar/other/pulls": 403,
+		"https://api.github.com/graphql":                  403,
+	}
+	for u, want := range cases {
+		req, _ := http.NewRequest("POST", u, bytes.NewReader(nil))
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("%s: status %d, want %d", u, resp.StatusCode, want)
+		}
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.seen) != 1 || e.seen[0] != "/repos/cdalar/onctl/pulls Bearer real-token" {
+		t.Fatalf("upstream saw %q, want only the allowed request with the real token", e.seen)
+	}
+}
