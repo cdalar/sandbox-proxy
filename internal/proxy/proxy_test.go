@@ -22,7 +22,7 @@ func upstream(t *testing.T, tls bool) (*httptest.Server, *atomic.Int32) {
 		if r.Header.Get("Proxy-Authorization") != "" {
 			t.Error("Proxy-Authorization leaked to upstream")
 		}
-		io.WriteString(w, "ok")
+		_, _ = io.WriteString(w, "ok")
 	})
 	var s *httptest.Server
 	if tls {
@@ -79,7 +79,7 @@ func TestAllowedHostHTTPAndHTTPS(t *testing.T) {
 			t.Fatalf("tls=%v: %v", useTLS, err)
 		}
 		body, _ := io.ReadAll(resp.Body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != 200 || string(body) != "ok" || hits.Load() != 1 {
 			t.Fatalf("tls=%v: status=%d body=%q hits=%d", useTLS, resp.StatusCode, body, hits.Load())
 		}
@@ -108,7 +108,7 @@ func TestDeniedHostNeverReachesUpstream(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			resp.Body.Close()
+			_ = resp.Body.Close()
 			if resp.StatusCode != http.StatusForbidden {
 				t.Fatalf("status=%d, want 403", resp.StatusCode)
 			}
@@ -139,7 +139,7 @@ func TestAuditNeverContainsHeaders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if strings.Contains(audit.String(), "secret-token-value") {
 		t.Fatal("audit log must never contain credentials")
 	}

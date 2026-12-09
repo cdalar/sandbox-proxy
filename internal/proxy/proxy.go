@@ -66,19 +66,19 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, host string) {
 	}
 	hj, ok := w.(http.Hijacker)
 	if !ok {
-		up.Close()
+		_ = up.Close()
 		http.Error(w, "sandbox-proxy: hijacking not supported", http.StatusInternalServerError)
 		return
 	}
 	client, _, err := hj.Hijack()
 	if err != nil {
-		up.Close()
+		_ = up.Close()
 		return
 	}
 	p.record(r, host, "allow", http.StatusOK)
 	if _, err := io.WriteString(client, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
-		client.Close()
-		up.Close()
+		_ = client.Close()
+		_ = up.Close()
 		return
 	}
 	var wg sync.WaitGroup
@@ -93,8 +93,8 @@ func (p *Proxy) tunnel(w http.ResponseWriter, r *http.Request, host string) {
 	go pipe(up, client)
 	go pipe(client, up)
 	wg.Wait()
-	client.Close()
-	up.Close()
+	_ = client.Close()
+	_ = up.Close()
 }
 
 // forward relays a plain-HTTP proxy request.
@@ -109,7 +109,7 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, host string) {
 		http.Error(w, "sandbox-proxy: upstream: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	p.record(r, host, "allow", resp.StatusCode)
 	for k, vs := range resp.Header {
 		for _, v := range vs {
