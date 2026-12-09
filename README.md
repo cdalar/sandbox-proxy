@@ -9,7 +9,7 @@ Goal: the agent never holds real secrets, and can only reach what its task needs
 |---|---|
 | HTTP CONNECT + plain HTTP proxy, host allowlist, JSONL audit log | done (M1) |
 | Own CA, TLS interception, credential injection | done (M2) |
-| GitHub repo scoping (REST + git smart-HTTP), GraphQL blocked | planned (M3) |
+| GitHub repo scoping (REST + git smart-HTTP), GraphQL blocked | done (M3) |
 | Per-sandbox policy (source IP / proxy token) | planned (M4) |
 
 See [docs/plans/2026-12-09-sandbox-proxy-plan.md](docs/plans/2026-12-09-sandbox-proxy-plan.md) (Turkish).
@@ -29,6 +29,15 @@ and set the header from a secret the sandbox never sees. The secret is read on
 every request, so rotating the file needs no restart. Sandboxes must trust
 `ca.crt`. Rules without `inject` pass TLS through untouched, and plain HTTP to an
 `inject` host is refused so a credential is never sent in cleartext.
+
+`github_repos` (only on `api.github.com` and `github.com`) also intercepts TLS
+and allows only paths that name one of the listed repositories:
+`/repos/{owner}/{repo}/...` on the API and git smart-HTTP / LFS paths on
+github.com. Everything else is denied, including `/graphql` (the repository is in
+the body) and cross-repository endpoints such as `/search` or `/user`. Paths that
+are not canonical (dot segments, `//`, encoded slashes) are denied. Use
+`inject: {basic_user: x-access-token, ...}` on github.com for git. Block SSH
+(port 22) at the firewall so git cannot go around the proxy.
 
 Hosts match exactly (case-insensitive) on any port. The proxy alone cannot stop a
 sandbox from bypassing it: firewall the sandbox so its only egress is the proxy.

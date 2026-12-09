@@ -6,6 +6,7 @@ package proxy
 import (
 	"bufio"
 	"crypto/tls"
+	"encoding/base64"
 	"io"
 	"log/slog"
 	"net"
@@ -59,13 +60,13 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Method == http.MethodConnect && rule.Inject != nil:
-		p.intercept(w, r, host, rule.Inject)
+	case r.Method == http.MethodConnect && rule.Intercepts():
+		p.intercept(w, r, host, rule)
 	case r.Method == http.MethodConnect:
 		p.tunnel(w, r, host)
-	case rule.Inject != nil:
+	case rule.Intercepts():
 		// Never send a credential in cleartext, and never forward the
-		// request without it as if nothing were configured.
+		// request without its checks as if nothing were configured.
 		p.record(r, host, "deny", http.StatusForbidden)
 		http.Error(w, "sandbox-proxy: "+host+" is only reachable over HTTPS", http.StatusForbidden)
 	default:
@@ -74,8 +75,8 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // intercept terminates the client's TLS with a leaf from our CA, then relays
-// each request inside the tunnel to the real host with the credential set.
-func (p *Proxy) intercept(w http.ResponseWriter, r *http.Request, host string, in *config.Inject) {
+// each request inside the tunnel to the real host, applying the rule.
+func (p *Proxy) intercept(w http.ResponseWriter, r *http.Request, host string, rule config.Rule) {
 	hj, ok := w.(http.Hijacker)
 	if !ok {
 		http.Error(w, "sandbox-proxy: hijacking not supported", http.StatusInternalServerError)
@@ -105,7 +106,7 @@ func (p *Proxy) intercept(w http.ResponseWriter, r *http.Request, host string, i
 			return
 		}
 		req.RemoteAddr = r.RemoteAddr
-		resp := p.relay(req, r.Host, host, in)
+		resp := p.relay(req, r.Host, host, rule)
 		err = resp.Write(conn)
 		_ = resp.Body.Close()
 		if err != nil || req.Close || resp.Close {
@@ -116,23 +117,36 @@ func (p *Proxy) intercept(w http.ResponseWriter, r *http.Request, host string, i
 
 // relay sends one intercepted request upstream. It always returns a response
 // to write back to the client.
-func (p *Proxy) relay(req *http.Request, target, host string, in *config.Inject) *http.Response {
+func (p *Proxy) relay(req *http.Request, target, host string, rule config.Rule) *http.Response {
 	// The tunnel was allowed for host; a different Host header inside it would
 	// let a client reach another virtual host on the same server unaudited.
 	if h, _, err := net.SplitHostPort(req.Host); (err == nil && !strings.EqualFold(h, host)) || (err != nil && !strings.EqualFold(req.Host, host)) {
 		p.record(req, host, "deny", http.StatusForbidden)
 		return errResponse(req, http.StatusForbidden, "Host header does not match the tunnel")
 	}
-	secret, err := in.Secret()
-	if err != nil {
-		p.audit.Error("credential unavailable", "host", host, "error", err.Error())
-		p.record(req, host, "allow", http.StatusBadGateway)
-		return errResponse(req, http.StatusBadGateway, "credential unavailable")
+	if len(rule.GitHubRepos) > 0 {
+		if reason := githubRepo(host, req.URL, rule.GitHubRepos); reason != "" {
+			p.record(req, host, "deny", http.StatusForbidden)
+			return errResponse(req, http.StatusForbidden, reason)
+		}
+	}
+	if in := rule.Inject; in != nil {
+		secret, err := in.Secret()
+		if err != nil {
+			p.audit.Error("credential unavailable", "host", host, "error", err.Error())
+			p.record(req, host, "allow", http.StatusBadGateway)
+			return errResponse(req, http.StatusBadGateway, "credential unavailable")
+		}
+		// Set replaces whatever the client sent.
+		if in.BasicUser != "" {
+			req.Header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(in.BasicUser+":"+secret)))
+		} else {
+			req.Header.Set(in.Header, in.Prefix+secret)
+		}
 	}
 	req.URL.Scheme = "https"
 	req.URL.Host = target
 	req.RequestURI = ""
-	req.Header.Set(in.Header, in.Prefix+secret) // replaces whatever the client sent
 	resp, err := p.transport.RoundTrip(req)
 	if err != nil {
 		p.record(req, host, "allow", http.StatusBadGateway)

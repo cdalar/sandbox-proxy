@@ -63,3 +63,27 @@ func TestLoadInject(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadGitHubRepos(t *testing.T) {
+	t.Setenv("TEST_GH", "t")
+	ca := "listen: :3128\nca: {cert: /x/c, key: /x/k}\nallow:\n"
+	ok := ca + "  - host: github.com\n    github_repos: [cdalar/onctl]\n    inject: {basic_user: x-access-token, from_env: TEST_GH}\n"
+	if _, err := Load(write(t, ok)); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]string{
+		// The path rules only know GitHub's URL layouts.
+		"other host":     ca + "  - host: gitlab.com\n    github_repos: [a/b]\n",
+		"not owner/repo": ca + "  - host: github.com\n    github_repos: [onctl]\n",
+		"too many parts": ca + "  - host: github.com\n    github_repos: [a/b/c]\n",
+		// Filtering paths needs interception, which needs a CA.
+		"no ca":             "listen: :3128\nallow:\n  - host: github.com\n    github_repos: [a/b]\n",
+		"header and basic":  ca + "  - host: github.com\n    inject: {header: x, basic_user: u, from_env: TEST_GH}\n",
+		"basic with prefix": ca + "  - host: github.com\n    inject: {basic_user: u, prefix: p, from_env: TEST_GH}\n",
+	}
+	for name, cfg := range bad {
+		if _, err := Load(write(t, cfg)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

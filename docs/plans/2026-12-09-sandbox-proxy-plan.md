@@ -109,7 +109,10 @@ M5 ve M6 bu repo'nun değil, `boxctl` ve `onctl` repolarının işi. Proxy bunla
 - **M2: `mitm` alanı yok.** Proxy bir host'un TLS'ini yalnızca o kuralda `inject` varsa açar, diğer host'larda TLS olduğu gibi geçer. Böylece ayrı bir `mitm: false` ayarına gerek kalmadı; M3'te `github_repos` da TLS açmayı gerektirecek.
 - **M2: plain HTTP reddedilir.** `inject` olan bir host'a düz HTTP ile gelen istek 403 alır. Credential açık metin olarak gönderilmez, ama istek credential'sız da iletilmez.
 - **M2: secret her istekte okunur.** Böylece dosya değişince yeni token yeniden başlatmaya gerek kalmadan kullanılır; M6'daki 1 saatlik token'lar için bu gerekli. Secret okunamazsa istek 502 alır ve upstream'e gitmez.
-- **M2: git için Basic auth M3'e kaldı.** M3'te git smart-HTTP ile birlikte yapılacak.
+- **M3: Basic auth eklendi.** git için `inject: {basic_user: x-access-token, ...}` kullanılıyor.
+- **M3: varsayılan olarak her şey reddedilir.** `github_repos` olan bir host'ta yalnızca tek bir repoyu adresleyen path'ler geçer; `/user`, `/search`, `/graphql` gibi repolar arası endpoint'ler 403 alır. Bu yüzden `gh` CLI'nin GraphQL kullanan komutları (ör. `gh pr create`) şimdilik çalışmaz.
+- **M3: kanonik olmayan path'ler reddedilir.** `..`, `//` ve `%2F` içeren path'ler, sunucu bunları farklı yorumlayabileceği için reddedilir.
+- **M3: yalnızca github.com.** GitHub Enterprise ve `raw.githubusercontent.com` / `codeload.github.com` henüz desteklenmiyor.
 
 ## 7. Riskler / açık noktalar
 

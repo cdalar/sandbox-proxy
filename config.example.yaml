@@ -7,5 +7,9 @@ allow:
   - host: api.anthropic.com
     inject: {header: x-api-key, from_env: ANTHROPIC_API_KEY}
   - host: api.github.com
+    github_repos: [cdalar/onctl]          # only /repos/cdalar/onctl/...; /graphql denied
     inject: {header: Authorization, prefix: "Bearer ", from_file: /run/sandbox-proxy/gh-token}
-  - host: github.com    # no inject: TLS passes through, allowlist only
+  - host: github.com
+    github_repos: [cdalar/onctl]          # git clone/fetch/push of this repo only
+    inject: {basic_user: x-access-token, from_file: /run/sandbox-proxy/gh-token}
+  - host: proxy.golang.org                # no inject: TLS passes through, allowlist only
