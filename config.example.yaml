@@ -1,15 +1,29 @@
-listen: 127.0.0.1:3128
+listen: 10.0.0.1:3128
 audit_log: ""          # empty: stderr
 ca:                    # created on first start if neither file exists
-  cert: /etc/sandbox-proxy/ca.crt   # install this in the sandbox's trust store
+  cert: /etc/sandbox-proxy/ca.crt   # install this in each sandbox's trust store
   key: /etc/sandbox-proxy/ca.key
-allow:
-  - host: api.anthropic.com
-    inject: {header: x-api-key, from_env: ANTHROPIC_API_KEY}
-  - host: api.github.com
-    github_repos: [cdalar/onctl]          # only /repos/cdalar/onctl/...; /graphql denied
-    inject: {header: Authorization, prefix: "Bearer ", from_file: /run/sandbox-proxy/gh-token}
-  - host: github.com
-    github_repos: [cdalar/onctl]          # git clone/fetch/push of this repo only
-    inject: {basic_user: x-access-token, from_file: /run/sandbox-proxy/gh-token}
-  - host: proxy.golang.org                # no inject: TLS passes through, allowlist only
+
+# Each sandbox is identified by source_ip, token or both (both must then match).
+# Clients matching no sandbox get 407. Trust source_ip only if the host drops
+# spoofed source addresses on each sandbox's interface.
+sandboxes:
+  - id: task-42
+    source_ip: 172.16.0.2
+    token: {from_file: /run/sandbox-proxy/task-42/proxy-token}   # HTTPS_PROXY=http://task-42:TOKEN@10.0.0.1:3128
+    allow:
+      - host: api.anthropic.com
+        inject: {header: x-api-key, from_env: ANTHROPIC_API_KEY}
+      - host: api.github.com
+        github_repos: [cdalar/onctl]          # only /repos/cdalar/onctl/...; /graphql denied
+        inject: {header: Authorization, prefix: "Bearer ", from_file: /run/sandbox-proxy/task-42/gh-token}
+      - host: github.com
+        github_repos: [cdalar/onctl]          # git clone/fetch/push of this repo only
+        inject: {basic_user: x-access-token, from_file: /run/sandbox-proxy/task-42/gh-token}
+      - host: proxy.golang.org                # no inject: TLS passes through, allowlist only
+
+  - id: task-43
+    source_ip: 172.16.0.6
+    allow:
+      - host: api.anthropic.com
+        inject: {header: x-api-key, from_env: ANTHROPIC_API_KEY}

@@ -114,6 +114,11 @@ M5 ve M6 bu repo'nun değil, `boxctl` ve `onctl` repolarının işi. Proxy bunla
 - **M3: kanonik olmayan path'ler reddedilir.** `..`, `//` ve `%2F` içeren path'ler, sunucu bunları farklı yorumlayabileceği için reddedilir.
 - **M3: yalnızca github.com.** GitHub Enterprise ve `raw.githubusercontent.com` / `codeload.github.com` henüz desteklenmiyor.
 
+- **M4: üst düzey `allow` kaldırıldı, yerine `sandboxes` geldi.** İkisi birlikte olsaydı hiçbir sandbox'a uymayan bir istemci varsayılan policy'yi alırdı. Artık tanınmayan istemci 407 alıyor ve hiçbir yere ulaşamıyor.
+- **M4: tanıma IP, token ya da ikisiyle.** İkisi birden tanımlıysa ikisi de eşleşmeli; böylece sızan bir token başka bir makineden işe yaramaz. Token'ın kendisi `Proxy-Authorization` header'ının Basic şifresi; kullanıcı adı dikkate alınmıyor.
+- **M4: aynı IP'yi paylaşan sandbox'ların hepsinin token'ı olmalı.** Yalnızca IP ile tanımlanan bir sandbox, o IP'deki bütün istemcilerle eşleşir ve diğer sandbox'ların isteklerine kendi policy'sini uygulardı.
+- **M4: IP spoofing'i proxy engellemez.** Host, her tap arayüzünde sahte kaynak adreslerini düşürmeli (M5'teki nftables kuralları).
+
 ## 7. Riskler / açık noktalar
 
 - **Certificate pinning ve kendi CA store'unu kullanan araçlar.**

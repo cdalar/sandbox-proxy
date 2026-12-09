@@ -3,6 +3,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"os"
 	"strings"
 
@@ -18,7 +19,24 @@ type Config struct {
 	// CA is the root used to intercept TLS. Required when any rule injects a
 	// credential; created on first start if neither file exists.
 	CA CA `yaml:"ca"`
-	// Allow lists the destinations clients may reach. Everything else is denied.
+	// Sandboxes are the clients the proxy serves, each with its own policy.
+	// A client that matches none is refused.
+	Sandboxes []Sandbox `yaml:"sandboxes"`
+}
+
+// Sandbox is one client (e.g. one microVM) and what it may reach. It is
+// identified by SourceIP, Token or both; with both, both must match.
+type Sandbox struct {
+	// ID names the sandbox in the audit log.
+	ID string `yaml:"id"`
+	// SourceIP is the address its connections come from. Only trust it if
+	// the host drops spoofed source addresses (e.g. per-tap firewall rules).
+	SourceIP string `yaml:"source_ip"`
+	// Token is the password the sandbox sends as HTTP Basic
+	// Proxy-Authorization, e.g. HTTPS_PROXY=http://sandbox:TOKEN@host:3128.
+	// The user name is ignored.
+	Token *Source `yaml:"token"`
+	// Allow lists the destinations it may reach. Everything else is denied.
 	Allow []Rule `yaml:"allow"`
 }
 
@@ -55,8 +73,14 @@ type Inject struct {
 	Header    string `yaml:"header"`
 	BasicUser string `yaml:"basic_user"`
 	Prefix    string `yaml:"prefix"`
-	FromEnv   string `yaml:"from_env"`
-	FromFile  string `yaml:"from_file"`
+	Source    `yaml:",inline"`
+}
+
+// Source is where a secret is read from: exactly one of an environment
+// variable or a file.
+type Source struct {
+	FromEnv  string `yaml:"from_env"`
+	FromFile string `yaml:"from_file"`
 }
 
 // Load reads and validates the configuration at path.
@@ -74,23 +98,63 @@ func Load(path string) (*Config, error) {
 	if c.Listen == "" {
 		return nil, fmt.Errorf("%s: listen is required", path)
 	}
-	for i, r := range c.Allow {
-		if r.Host == "" {
-			return nil, fmt.Errorf("%s: allow[%d].host is required", path, i)
+	ids := map[string]bool{}
+	// Per source IP: how many sandboxes use it, and whether one of them has
+	// no token. Such a sandbox matches every client on that IP, including
+	// those meant for the others, so it must be the only one there.
+	ipUsers, ipOnly := map[string]int{}, map[string]bool{}
+	for _, sb := range c.Sandboxes {
+		if sb.ID == "" {
+			return nil, fmt.Errorf("%s: every sandbox needs an id", path)
 		}
-		if r.Inject != nil {
-			if err := r.Inject.validate(); err != nil {
-				return nil, fmt.Errorf("%s: allow[%d].inject: %w", path, i, err)
+		if ids[sb.ID] {
+			return nil, fmt.Errorf("%s: duplicate sandbox id %q", path, sb.ID)
+		}
+		ids[sb.ID] = true
+		if err := c.validateSandbox(sb); err != nil {
+			return nil, fmt.Errorf("%s: sandbox %q: %w", path, sb.ID, err)
+		}
+		if sb.SourceIP != "" {
+			ip := net.ParseIP(sb.SourceIP).String()
+			ipUsers[ip]++
+			ipOnly[ip] = ipOnly[ip] || sb.Token == nil
+			if ipUsers[ip] > 1 && ipOnly[ip] {
+				return nil, fmt.Errorf("%s: source_ip %s is shared by several sandboxes; each of them needs a token", path, ip)
 			}
-		}
-		if err := validateGitHubRepos(r); err != nil {
-			return nil, fmt.Errorf("%s: allow[%d].github_repos: %w", path, i, err)
-		}
-		if r.Intercepts() && (c.CA.Cert == "" || c.CA.Key == "") {
-			return nil, fmt.Errorf("%s: ca.cert and ca.key are required for inject and github_repos", path)
 		}
 	}
 	return &c, nil
+}
+
+func (c *Config) validateSandbox(sb Sandbox) error {
+	if sb.SourceIP == "" && sb.Token == nil {
+		return fmt.Errorf("set source_ip, token or both to identify it")
+	}
+	if sb.SourceIP != "" && net.ParseIP(sb.SourceIP) == nil {
+		return fmt.Errorf("source_ip %q is not an IP address", sb.SourceIP)
+	}
+	if sb.Token != nil {
+		if err := sb.Token.validate(); err != nil {
+			return fmt.Errorf("token: %w", err)
+		}
+	}
+	for i, r := range sb.Allow {
+		if r.Host == "" {
+			return fmt.Errorf("allow[%d].host is required", i)
+		}
+		if r.Inject != nil {
+			if err := r.Inject.validate(); err != nil {
+				return fmt.Errorf("allow[%d].inject: %w", i, err)
+			}
+		}
+		if err := validateGitHubRepos(r); err != nil {
+			return fmt.Errorf("allow[%d].github_repos: %w", i, err)
+		}
+		if r.Intercepts() && (c.CA.Cert == "" || c.CA.Key == "") {
+			return fmt.Errorf("ca.cert and ca.key are required for inject and github_repos")
+		}
+	}
+	return nil
 }
 
 func validateGitHubRepos(r Rule) error {
@@ -116,30 +180,34 @@ func (in *Inject) validate() error {
 	if in.BasicUser != "" && in.Prefix != "" {
 		return fmt.Errorf("prefix does not apply to basic_user")
 	}
-	if (in.FromEnv == "") == (in.FromFile == "") {
+	return in.Source.validate()
+}
+
+func (s *Source) validate() error {
+	if (s.FromEnv == "") == (s.FromFile == "") {
 		return fmt.Errorf("set exactly one of from_env and from_file")
 	}
 	// Fail at start, not on the first request, when the secret is missing.
-	_, err := in.Secret()
+	_, err := s.Secret()
 	return err
 }
 
-// Secret reads the credential's current value.
-func (in *Inject) Secret() (string, error) {
-	if in.FromEnv != "" {
-		v, ok := os.LookupEnv(in.FromEnv)
+// Secret reads the secret's current value.
+func (s *Source) Secret() (string, error) {
+	if s.FromEnv != "" {
+		v, ok := os.LookupEnv(s.FromEnv)
 		if !ok || v == "" {
-			return "", fmt.Errorf("environment variable %s is not set", in.FromEnv)
+			return "", fmt.Errorf("environment variable %s is not set", s.FromEnv)
 		}
 		return v, nil
 	}
-	b, err := os.ReadFile(in.FromFile)
+	b, err := os.ReadFile(s.FromFile)
 	if err != nil {
 		return "", err
 	}
 	v := strings.TrimSpace(string(b))
 	if v == "" {
-		return "", fmt.Errorf("%s is empty", in.FromFile)
+		return "", fmt.Errorf("%s is empty", s.FromFile)
 	}
 	return v, nil
 }

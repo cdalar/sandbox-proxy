@@ -5,6 +5,8 @@ package proxy
 
 import (
 	"bufio"
+	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
 	"io"
@@ -22,25 +24,40 @@ import (
 // Proxy is an http.Handler serving HTTP CONNECT (for HTTPS) and plain HTTP
 // proxy requests.
 type Proxy struct {
-	rules     map[string]config.Rule
+	sandboxes []sandbox
 	ca        *ca.CA
 	audit     *slog.Logger
 	transport http.RoundTripper
 	dial      func(network, addr string) (net.Conn, error)
 }
 
-// New returns a proxy that allows exactly the hosts in rules and writes one
-// audit record per request to audit. ca may be nil if no rule injects.
-func New(rules []config.Rule, root *ca.CA, audit *slog.Logger) *Proxy {
-	m := make(map[string]config.Rule, len(rules))
-	for _, r := range rules {
-		m[strings.ToLower(r.Host)] = r
+// sandbox is one configured client and its rules, keyed by lowercase host.
+type sandbox struct {
+	id    string
+	ip    net.IP         // nil: not checked
+	token *config.Source // nil: not checked
+	rules map[string]config.Rule
+}
+
+type ctxKey struct{}
+
+// New returns a proxy serving the given sandboxes, each allowed exactly the
+// hosts in its rules, and writing one audit record per request to audit. ca
+// may be nil if no rule intercepts.
+func New(sandboxes []config.Sandbox, root *ca.CA, audit *slog.Logger) *Proxy {
+	sbs := make([]sandbox, len(sandboxes))
+	for i, c := range sandboxes {
+		m := make(map[string]config.Rule, len(c.Allow))
+		for _, r := range c.Allow {
+			m[strings.ToLower(r.Host)] = r
+		}
+		sbs[i] = sandbox{id: c.ID, ip: net.ParseIP(c.SourceIP), token: c.Token, rules: m}
 	}
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	return &Proxy{
-		rules: m,
-		ca:    root,
-		audit: audit,
+		sandboxes: sbs,
+		ca:        root,
+		audit:     audit,
 		// Never chain to another proxy from the environment: the allowlist is
 		// only meaningful if this process makes the connection itself.
 		transport: &http.Transport{Proxy: nil, DialContext: d.DialContext},
@@ -53,7 +70,15 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
 		host, _, _ = net.SplitHostPort(r.Host)
 	}
-	rule, ok := p.rules[strings.ToLower(host)]
+	sb := p.identify(r)
+	if sb == nil {
+		p.record(r, host, "deny", http.StatusProxyAuthRequired)
+		w.Header().Set("Proxy-Authenticate", `Basic realm="sandbox-proxy"`)
+		http.Error(w, "sandbox-proxy: unknown client", http.StatusProxyAuthRequired)
+		return
+	}
+	r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, sb.id))
+	rule, ok := sb.rules[strings.ToLower(host)]
 	if !ok {
 		p.record(r, host, "deny", http.StatusForbidden)
 		http.Error(w, "sandbox-proxy: host not allowed: "+host, http.StatusForbidden)
@@ -106,6 +131,7 @@ func (p *Proxy) intercept(w http.ResponseWriter, r *http.Request, host string, r
 			return
 		}
 		req.RemoteAddr = r.RemoteAddr
+		req = req.WithContext(r.Context()) // carries the sandbox id for the audit log
 		resp := p.relay(req, r.Host, host, rule)
 		err = resp.Write(conn)
 		_ = resp.Body.Close()
@@ -233,6 +259,46 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, host string) {
 	_, _ = io.Copy(w, resp.Body)
 }
 
+// identify returns the sandbox the request comes from, or nil. A sandbox
+// matches when every identifier it has configured matches.
+func (p *Proxy) identify(r *http.Request) *sandbox {
+	host, _, _ := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(host)
+	_, token, hasToken := proxyBasicAuth(r)
+	for i := range p.sandboxes {
+		sb := &p.sandboxes[i]
+		if sb.ip != nil && !sb.ip.Equal(ip) {
+			continue
+		}
+		if sb.token != nil {
+			want, err := sb.token.Secret()
+			if err != nil {
+				p.audit.Error("sandbox token unavailable", "sandbox", sb.id, "error", err.Error())
+				continue
+			}
+			if !hasToken || subtle.ConstantTimeCompare([]byte(token), []byte(want)) != 1 {
+				continue
+			}
+		}
+		return sb
+	}
+	return nil
+}
+
+// proxyBasicAuth parses HTTP Basic credentials from Proxy-Authorization.
+func proxyBasicAuth(r *http.Request) (user, pass string, ok bool) {
+	h := r.Header.Get("Proxy-Authorization")
+	scheme, enc, found := strings.Cut(h, " ")
+	if !found || !strings.EqualFold(scheme, "Basic") {
+		return "", "", false
+	}
+	b, err := base64.StdEncoding.DecodeString(enc)
+	if err != nil {
+		return "", "", false
+	}
+	return strings.Cut(string(b), ":")
+}
+
 // record writes one audit line. It never logs headers or bodies, so secrets
 // added in later stages cannot leak into the audit log through it.
 func (p *Proxy) record(r *http.Request, host, decision string, status int) {
@@ -240,7 +306,9 @@ func (p *Proxy) record(r *http.Request, host, decision string, status int) {
 	if r.Method != http.MethodConnect {
 		path = r.URL.Path
 	}
+	id, _ := r.Context().Value(ctxKey{}).(string)
 	p.audit.Info("request",
+		"sandbox", id,
 		"client", r.RemoteAddr,
 		"method", r.Method,
 		"host", host,

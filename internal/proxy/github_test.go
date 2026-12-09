@@ -104,11 +104,11 @@ func newGitHubEnv(t *testing.T) *githubEnv {
 	repos := []string{"cdalar/onctl"}
 	rules := []config.Rule{
 		{Host: "api.github.com", GitHubRepos: repos,
-			Inject: &config.Inject{Header: "Authorization", Prefix: "Bearer ", FromFile: secret}},
+			Inject: &config.Inject{Header: "Authorization", Prefix: "Bearer ", Source: config.Source{FromFile: secret}}},
 		{Host: "github.com", GitHubRepos: repos,
-			Inject: &config.Inject{BasicUser: "x-access-token", FromFile: secret}},
+			Inject: &config.Inject{BasicUser: "x-access-token", Source: config.Source{FromFile: secret}}},
 	}
-	p := New(rules, root, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	p := New(local(rules), root, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	upRoots := x509.NewCertPool()
 	upRoots.AddCert(up.Certificate())
 	upAddr := up.Listener.Addr().String()
