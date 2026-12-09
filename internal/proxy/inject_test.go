@@ -51,9 +51,9 @@ func newInjectEnv(t *testing.T) *injectEnv {
 		t.Fatal(err)
 	}
 	rules := []config.Rule{{Host: "127.0.0.1", Inject: &config.Inject{
-		Header: "Authorization", Prefix: "Bearer ", FromFile: e.secret,
+		Header: "Authorization", Prefix: "Bearer ", Source: config.Source{FromFile: e.secret},
 	}}}
-	p := New(rules, root, slog.New(slog.NewJSONHandler(e.audit, nil)))
+	p := New(local(rules), root, slog.New(slog.NewJSONHandler(e.audit, nil)))
 	// The proxy must trust the real upstream; in tests that is httptest's cert.
 	upRoots := x509.NewCertPool()
 	upRoots.AddCert(e.up.Certificate())

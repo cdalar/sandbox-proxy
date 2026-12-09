@@ -42,7 +42,7 @@ func start(t *testing.T, hosts ...string) (*httptest.Server, *bytes.Buffer) {
 	for _, h := range hosts {
 		rules = append(rules, config.Rule{Host: h})
 	}
-	p := httptest.NewServer(New(rules, nil, slog.New(slog.NewJSONHandler(&audit, nil))))
+	p := httptest.NewServer(New(local(rules), nil, slog.New(slog.NewJSONHandler(&audit, nil))))
 	t.Cleanup(p.Close)
 	return p, &audit
 }
@@ -130,8 +130,8 @@ func TestDeniedHostNeverReachesUpstream(t *testing.T) {
 }
 
 func TestHostMatchIsCaseInsensitive(t *testing.T) {
-	p := New([]config.Rule{{Host: "API.GitHub.com"}}, nil, slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	if _, ok := p.rules["api.github.com"]; !ok {
+	p := New(local([]config.Rule{{Host: "API.GitHub.com"}}), nil, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if _, ok := p.sandboxes[0].rules["api.github.com"]; !ok {
 		t.Fatal("config hostnames must match regardless of case, as DNS does")
 	}
 }
@@ -149,4 +149,10 @@ func TestAuditNeverContainsHeaders(t *testing.T) {
 	if strings.Contains(audit.String(), "secret-token-value") {
 		t.Fatal("audit log must never contain credentials")
 	}
+}
+
+// local puts rules in a single sandbox identified by the loopback address the
+// tests connect from.
+func local(rules []config.Rule) []config.Sandbox {
+	return []config.Sandbox{{ID: "test", SourceIP: "127.0.0.1", Allow: rules}}
 }

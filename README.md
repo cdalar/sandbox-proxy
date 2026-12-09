@@ -10,7 +10,7 @@ Goal: the agent never holds real secrets, and can only reach what its task needs
 | HTTP CONNECT + plain HTTP proxy, host allowlist, JSONL audit log | done (M1) |
 | Own CA, TLS interception, credential injection | done (M2) |
 | GitHub repo scoping (REST + git smart-HTTP), GraphQL blocked | done (M3) |
-| Per-sandbox policy (source IP / proxy token) | planned (M4) |
+| Per-sandbox policy (source IP / proxy token) | done (M4) |
 
 See [docs/plans/2026-12-09-sandbox-proxy-plan.md](docs/plans/2026-12-09-sandbox-proxy-plan.md) (Turkish).
 
@@ -19,9 +19,15 @@ See [docs/plans/2026-12-09-sandbox-proxy-plan.md](docs/plans/2026-12-09-sandbox-
 ```sh
 go install github.com/cdalar/sandbox-proxy/cmd/sandbox-proxy@latest
 sandbox-proxy -config config.example.yaml
-HTTPS_PROXY=http://127.0.0.1:3128 curl https://api.anthropic.com   # allowed
-HTTPS_PROXY=http://127.0.0.1:3128 curl https://example.com         # 403
+HTTPS_PROXY=http://task-42:TOKEN@10.0.0.1:3128 curl https://api.anthropic.com   # allowed
+HTTPS_PROXY=http://task-42:TOKEN@10.0.0.1:3128 curl https://example.com         # 403
 ```
+
+Every client must match a configured sandbox, by `source_ip`, by `token` (the
+password of HTTP Basic `Proxy-Authorization`; the user name is ignored) or by
+both. A client matching none gets 407 and reaches nothing. Each sandbox has its
+own allowlist and credentials, and every audit line names the sandbox. Several
+sandboxes may share a source IP only if each has a token.
 
 A rule with `inject` makes the proxy terminate TLS for that host with a leaf
 signed by its own CA (created on first start; the key is written with mode 0600)
