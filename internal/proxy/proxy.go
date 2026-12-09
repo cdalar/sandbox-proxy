@@ -1,8 +1,11 @@
 // Package proxy implements the egress proxy: an HTTP proxy that only lets
-// clients reach allowlisted hosts and records every decision.
+// clients reach allowlisted hosts, adds credentials the client never sees, and
+// records every decision.
 package proxy
 
 import (
+	"bufio"
+	"crypto/tls"
 	"io"
 	"log/slog"
 	"net"
@@ -10,28 +13,33 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/cdalar/sandbox-proxy/internal/ca"
+	"github.com/cdalar/sandbox-proxy/internal/config"
 )
 
 // Proxy is an http.Handler serving HTTP CONNECT (for HTTPS) and plain HTTP
 // proxy requests.
 type Proxy struct {
-	allowed   map[string]bool
+	rules     map[string]config.Rule
+	ca        *ca.CA
 	audit     *slog.Logger
 	transport http.RoundTripper
 	dial      func(network, addr string) (net.Conn, error)
 }
 
-// New returns a proxy that allows exactly the given hostnames and writes one
-// audit record per request to audit.
-func New(hosts []string, audit *slog.Logger) *Proxy {
-	allowed := make(map[string]bool, len(hosts))
-	for _, h := range hosts {
-		allowed[strings.ToLower(h)] = true
+// New returns a proxy that allows exactly the hosts in rules and writes one
+// audit record per request to audit. ca may be nil if no rule injects.
+func New(rules []config.Rule, root *ca.CA, audit *slog.Logger) *Proxy {
+	m := make(map[string]config.Rule, len(rules))
+	for _, r := range rules {
+		m[strings.ToLower(r.Host)] = r
 	}
 	d := &net.Dialer{Timeout: 10 * time.Second}
 	return &Proxy{
-		allowed: allowed,
-		audit:   audit,
+		rules: m,
+		ca:    root,
+		audit: audit,
 		// Never chain to another proxy from the environment: the allowlist is
 		// only meaningful if this process makes the connection itself.
 		transport: &http.Transport{Proxy: nil, DialContext: d.DialContext},
@@ -44,16 +52,107 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodConnect {
 		host, _, _ = net.SplitHostPort(r.Host)
 	}
-	if !p.allowed[strings.ToLower(host)] {
+	rule, ok := p.rules[strings.ToLower(host)]
+	if !ok {
 		p.record(r, host, "deny", http.StatusForbidden)
 		http.Error(w, "sandbox-proxy: host not allowed: "+host, http.StatusForbidden)
 		return
 	}
-	if r.Method == http.MethodConnect {
+	switch {
+	case r.Method == http.MethodConnect && rule.Inject != nil:
+		p.intercept(w, r, host, rule.Inject)
+	case r.Method == http.MethodConnect:
 		p.tunnel(w, r, host)
+	case rule.Inject != nil:
+		// Never send a credential in cleartext, and never forward the
+		// request without it as if nothing were configured.
+		p.record(r, host, "deny", http.StatusForbidden)
+		http.Error(w, "sandbox-proxy: "+host+" is only reachable over HTTPS", http.StatusForbidden)
+	default:
+		p.forward(w, r, host)
+	}
+}
+
+// intercept terminates the client's TLS with a leaf from our CA, then relays
+// each request inside the tunnel to the real host with the credential set.
+func (p *Proxy) intercept(w http.ResponseWriter, r *http.Request, host string, in *config.Inject) {
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "sandbox-proxy: hijacking not supported", http.StatusInternalServerError)
 		return
 	}
-	p.forward(w, r, host)
+	raw, _, err := hj.Hijack()
+	if err != nil {
+		return
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := io.WriteString(raw, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+		return
+	}
+	conn := tls.Server(raw, &tls.Config{
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) { return p.ca.Leaf(host) },
+		NextProtos:     []string{"http/1.1"},
+		MinVersion:     tls.VersionTLS12,
+	})
+	if err := conn.Handshake(); err != nil {
+		p.audit.Info("tls handshake failed", "client", r.RemoteAddr, "host", host, "error", err.Error())
+		return
+	}
+	br := bufio.NewReader(conn)
+	for {
+		req, err := http.ReadRequest(br)
+		if err != nil {
+			return
+		}
+		req.RemoteAddr = r.RemoteAddr
+		resp := p.relay(req, r.Host, host, in)
+		err = resp.Write(conn)
+		_ = resp.Body.Close()
+		if err != nil || req.Close || resp.Close {
+			return
+		}
+	}
+}
+
+// relay sends one intercepted request upstream. It always returns a response
+// to write back to the client.
+func (p *Proxy) relay(req *http.Request, target, host string, in *config.Inject) *http.Response {
+	// The tunnel was allowed for host; a different Host header inside it would
+	// let a client reach another virtual host on the same server unaudited.
+	if h, _, err := net.SplitHostPort(req.Host); (err == nil && !strings.EqualFold(h, host)) || (err != nil && !strings.EqualFold(req.Host, host)) {
+		p.record(req, host, "deny", http.StatusForbidden)
+		return errResponse(req, http.StatusForbidden, "Host header does not match the tunnel")
+	}
+	secret, err := in.Secret()
+	if err != nil {
+		p.audit.Error("credential unavailable", "host", host, "error", err.Error())
+		p.record(req, host, "allow", http.StatusBadGateway)
+		return errResponse(req, http.StatusBadGateway, "credential unavailable")
+	}
+	req.URL.Scheme = "https"
+	req.URL.Host = target
+	req.RequestURI = ""
+	req.Header.Set(in.Header, in.Prefix+secret) // replaces whatever the client sent
+	resp, err := p.transport.RoundTrip(req)
+	if err != nil {
+		p.record(req, host, "allow", http.StatusBadGateway)
+		return errResponse(req, http.StatusBadGateway, "upstream: "+err.Error())
+	}
+	p.record(req, host, "allow", resp.StatusCode)
+	return resp
+}
+
+func errResponse(req *http.Request, status int, msg string) *http.Response {
+	body := "sandbox-proxy: " + msg + "\n"
+	return &http.Response{
+		StatusCode:    status,
+		ProtoMajor:    1,
+		ProtoMinor:    1,
+		Request:       req,
+		Header:        http.Header{"Content-Type": {"text/plain; charset=utf-8"}},
+		ContentLength: int64(len(body)),
+		Body:          io.NopCloser(strings.NewReader(body)),
+	}
 }
 
 // tunnel splices the client connection to the upstream after CONNECT.

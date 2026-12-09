@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/cdalar/sandbox-proxy/internal/config"
 )
 
 // upstream counts the requests that reach it, so a test can prove that a
@@ -36,7 +38,11 @@ func upstream(t *testing.T, tls bool) (*httptest.Server, *atomic.Int32) {
 
 func start(t *testing.T, hosts ...string) (*httptest.Server, *bytes.Buffer) {
 	var audit bytes.Buffer
-	p := httptest.NewServer(New(hosts, slog.New(slog.NewJSONHandler(&audit, nil))))
+	var rules []config.Rule
+	for _, h := range hosts {
+		rules = append(rules, config.Rule{Host: h})
+	}
+	p := httptest.NewServer(New(rules, nil, slog.New(slog.NewJSONHandler(&audit, nil))))
 	t.Cleanup(p.Close)
 	return p, &audit
 }
@@ -124,8 +130,8 @@ func TestDeniedHostNeverReachesUpstream(t *testing.T) {
 }
 
 func TestHostMatchIsCaseInsensitive(t *testing.T) {
-	p := New([]string{"API.GitHub.com"}, slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	if !p.allowed["api.github.com"] {
+	p := New([]config.Rule{{Host: "API.GitHub.com"}}, nil, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	if _, ok := p.rules["api.github.com"]; !ok {
 		t.Fatal("config hostnames must match regardless of case, as DNS does")
 	}
 }

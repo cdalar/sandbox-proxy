@@ -40,3 +40,26 @@ func TestLoadRequiresListenAndHost(t *testing.T) {
 		t.Fatal("empty host accepted")
 	}
 }
+
+func TestLoadInject(t *testing.T) {
+	t.Setenv("TEST_API_KEY", "k")
+	base := "listen: :3128\nca: {cert: /x/ca.crt, key: /x/ca.key}\nallow:\n  - host: api.anthropic.com\n    inject: "
+	if _, err := Load(write(t, base+"{header: x-api-key, from_env: TEST_API_KEY}\n")); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]string{
+		// Starting with a missing secret would only fail later, per request.
+		"env not set":  base + "{header: x-api-key, from_env: TEST_UNSET_KEY}\n",
+		"no source":    base + "{header: x-api-key}\n",
+		"two sources":  base + "{header: x-api-key, from_env: TEST_API_KEY, from_file: /x}\n",
+		"no header":    base + "{from_env: TEST_API_KEY}\n",
+		"missing file": base + "{header: x-api-key, from_file: /does/not/exist}\n",
+		// Injection needs interception, which needs a CA.
+		"no ca": "listen: :3128\nallow:\n  - host: a\n    inject: {header: x, from_env: TEST_API_KEY}\n",
+	}
+	for name, cfg := range bad {
+		if _, err := Load(write(t, cfg)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

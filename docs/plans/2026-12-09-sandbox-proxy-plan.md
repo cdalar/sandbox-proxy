@@ -104,7 +104,14 @@ Her adım ayrı bir PR olacak ve kendi başarı kriterine sahip.
 
 M5 ve M6 bu repo'nun değil, `boxctl` ve `onctl` repolarının işi. Proxy bunlar için yalnızca bir arayüz sağlar.
 
-## 6. Riskler / açık noktalar
+## 6. Uygulama sırasında verilen kararlar
+
+- **M2: `mitm` alanı yok.** Proxy bir host'un TLS'ini yalnızca o kuralda `inject` varsa açar, diğer host'larda TLS olduğu gibi geçer. Böylece ayrı bir `mitm: false` ayarına gerek kalmadı; M3'te `github_repos` da TLS açmayı gerektirecek.
+- **M2: plain HTTP reddedilir.** `inject` olan bir host'a düz HTTP ile gelen istek 403 alır. Credential açık metin olarak gönderilmez, ama istek credential'sız da iletilmez.
+- **M2: secret her istekte okunur.** Böylece dosya değişince yeni token yeniden başlatmaya gerek kalmadan kullanılır; M6'daki 1 saatlik token'lar için bu gerekli. Secret okunamazsa istek 502 alır ve upstream'e gitmez.
+- **M2: git için Basic auth M3'e kaldı.** M3'te git smart-HTTP ile birlikte yapılacak.
+
+## 7. Riskler / açık noktalar
 
 - **Certificate pinning ve kendi CA store'unu kullanan araçlar.**
   - Node: `NODE_EXTRA_CA_CERTS` gerekir.
