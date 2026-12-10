@@ -1,6 +1,6 @@
 # M5: sandbox-proxy'yi boxctl host'larına bağlama: plan
 
-Durum: taslak, onay bekliyor.
+Durum: plan onaylandı (2026-12-10). A tamamlandı; D için secret yönetimi araştırılıyor.
 
 ## Bugünkü durum (araştırma özeti)
 
@@ -29,8 +29,8 @@ Durum: taslak, onay bekliyor.
 
 ### A. sandbox-proxy: sandbox'ları çalışma anında ekleme ve çıkarma (bu repo)
 
-- Proxy tek bir config dosyasının yanında bir dizin de okuyacak: `sandboxes_dir: /run/sandbox-proxy/sandboxes.d/`.
-- Bu dizinde her dosya bir sandbox'ı tanımlar. Dosya eklenince ya da silinince proxy dizini yeniden okur. Hangi tetikleyicinin kullanılacağı (SIGHUP mu, periyodik kontrol mü) henüz seçilmedi.
+- Proxy tek bir config dosyasının yanında bir dizin de okuyor: `sandboxes_dir: /run/sandbox-proxy/sandboxes.d/`.
+- Bu dizinde her dosya bir sandbox'ı tanımlıyor. Proxy dizini saniyede bir kontrol ediyor; dosya eklenince, silinince ya da değişince sandbox listesini yeniden yüklüyor. SIGHUP yerine bu yolu seçtim, çünkü onctl'in proxy sürecine sinyal göndermesi gerekmiyor; dosyayı yazması yetiyor. Dosyalar atomik yazılmalı (önce başka yere yaz, sonra rename).
 - Geçersiz bir dosya reddedilir ve log'a yazılır; diğer sandbox'lar çalışmaya devam eder.
 - Başarı kriterleri:
   - Yeni dosya eklendiğinde o sandbox, proxy yeniden başlatılmadan çalışmaya başlar.

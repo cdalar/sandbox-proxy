@@ -131,7 +131,7 @@ func TestDeniedHostNeverReachesUpstream(t *testing.T) {
 
 func TestHostMatchIsCaseInsensitive(t *testing.T) {
 	p := New(local([]config.Rule{{Host: "API.GitHub.com"}}), nil, slog.New(slog.NewJSONHandler(io.Discard, nil)))
-	if _, ok := p.sandboxes[0].rules["api.github.com"]; !ok {
+	if _, ok := (*p.sandboxes.Load())[0].rules["api.github.com"]; !ok {
 		t.Fatal("config hostnames must match regardless of case, as DNS does")
 	}
 }
@@ -155,4 +155,29 @@ func TestAuditNeverContainsHeaders(t *testing.T) {
 // tests connect from.
 func local(rules []config.Rule) []config.Sandbox {
 	return []config.Sandbox{{ID: "test", SourceIP: "127.0.0.1", Allow: rules}}
+}
+
+// When a VM is destroyed its sandbox is removed; a client still using its
+// identity must be refused from the next request on.
+func TestRemovedSandboxIsRefused(t *testing.T) {
+	up, hits := upstream(t, false)
+	p := New(local([]config.Rule{{Host: "127.0.0.1"}}), nil, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	ps := httptest.NewServer(p)
+	t.Cleanup(ps.Close)
+	c := client(ps.URL, nil)
+	get := func() int {
+		resp, err := c.Get(up.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if s := get(); s != 200 {
+		t.Fatalf("before removal: %d", s)
+	}
+	p.SetSandboxes(nil)
+	if s := get(); s != http.StatusProxyAuthRequired || hits.Load() != 1 {
+		t.Fatalf("after removal: status %d, upstream hits %d", s, hits.Load())
+	}
 }

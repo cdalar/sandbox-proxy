@@ -7,6 +7,7 @@ ca:                    # created on first start if neither file exists
 # Each sandbox is identified by source_ip, token or both (both must then match).
 # Clients matching no sandbox get 407. Trust source_ip only if the host drops
 # spoofed source addresses on each sandbox's interface.
+sandboxes_dir: /run/sandbox-proxy/sandboxes.d   # one *.yaml per sandbox, reloaded while running
 sandboxes:
   - id: task-42
     source_ip: 172.16.0.2
