@@ -1,6 +1,10 @@
 # M5: sandbox-proxy'yi boxctl host'larına bağlama: plan
 
-Durum: plan onaylandı (2026-12-10). A tamamlandı; D için secret yönetimi araştırılıyor.
+Durum (2026-12-10): A, B, C, D (ilk aşama) ve E tamamlandı. Geriye gerçek bir host'ta deneme kaldı: `docs/plans/2026-12-10-m5-host-trial.md`.
+
+- **A:** bu repo, PR #2 (`sandboxes_dir`).
+- **B + C:** cdalar/onctl#1516: VM başına nftables kuralları, debugfs ile CA ve proxy ayarları, sandbox dosyası.
+- **D + E:** cdalar/onctl#1518: `onctl -p fc claude --egress proxy`. Secret'lar host'ta `<sandboxesDir>/<vm>.secrets/` altında duruyor, VM'e yalnızca yer tutucular gidiyor.
 
 ## Bugünkü durum (araştırma özeti)
 
@@ -98,9 +102,12 @@ Araştırma: `docs/research/2026-12-10-secret-management.md`. Claude Code bulut 
 ## Bilinmeyenler
 
 - **Claude Code'un konuştuğu host'lar:** `api.anthropic.com` dışındakiler (telemetri, OAuth yenileme vb.) bilinmiyor. İlk denemede audit log'daki deny satırlarıyla ölçülmeli.
-- **OAuth token'ın header'ı:** dokümana göre `Authorization: Bearer` ve `anthropic-beta`'da bir OAuth değeri. Beta değerinin tam metni hâlâ doğrulanmalı.
+- **OAuth token'ın header'ı:** artık beta değerini bilmemiz gerekmiyor. VM'e yer tutucu bir `CLAUDE_CODE_OAUTH_TOKEN` veriliyor, Claude Code kendi `anthropic-beta` header'ını kendisi ekliyor, proxy yalnızca `Authorization` header'ını değiştiriyor. Claude Code'un yer tutucu token'ı kabul edip etmediği denemede görülecek.
 - **Host'ta mevcut NAT/iptables kuralları:** host kurulum script'i görülmeden yeni kuralların bunlarla nasıl birleşeceği kesin değil.
 - **`claude-agent` imajındaki yardımcılar:** `git-credential-boxctl` ve `gh` wrapper'ının proxy ile nasıl davranacağı görülmeli. Bunun için `boxctl-images` reposu gerekiyor.
+
+- **`/etc/environment` ssh komutlarına uygulanıyor mu:** onctl VM'de komutları ssh ile çalıştırıyor. Proxy değişkenleri ancak imajın sshd'si PAM (`pam_env`) kullanıyorsa bu komutlara ulaşıyor. Ulaşmazsa trafik proxy'ye gitmez ve firewall'da düşer: güvenli ama çalışmaz.
+- **`gh` ve GraphQL:** `github_repos` verilen bir kuralda proxy `/graphql`'i reddediyor. `gh pr create` gibi komutlar bu yüzden çalışmaz; `gh api` ile REST yolları çalışır. Bu yüzden `--task`, `--issue` ve `--pr` şimdilik `--egress` ile birlikte kullanılamıyor.
 
 ## Sıra
 
