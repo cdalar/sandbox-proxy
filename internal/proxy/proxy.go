@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cdalar/sandbox-proxy/internal/ca"
@@ -24,7 +25,7 @@ import (
 // Proxy is an http.Handler serving HTTP CONNECT (for HTTPS) and plain HTTP
 // proxy requests.
 type Proxy struct {
-	sandboxes []sandbox
+	sandboxes atomic.Pointer[[]sandbox]
 	ca        *ca.CA
 	audit     *slog.Logger
 	transport http.RoundTripper
@@ -45,6 +46,23 @@ type ctxKey struct{}
 // hosts in its rules, and writing one audit record per request to audit. ca
 // may be nil if no rule intercepts.
 func New(sandboxes []config.Sandbox, root *ca.CA, audit *slog.Logger) *Proxy {
+	d := &net.Dialer{Timeout: 10 * time.Second}
+	p := &Proxy{
+		ca:    root,
+		audit: audit,
+		// Never chain to another proxy from the environment: the allowlist is
+		// only meaningful if this process makes the connection itself.
+		transport: &http.Transport{Proxy: nil, DialContext: d.DialContext},
+		dial:      d.Dial,
+	}
+	p.SetSandboxes(sandboxes)
+	return p
+}
+
+// SetSandboxes replaces the sandboxes the proxy serves. Requests already
+// being handled finish under the old set; new ones use the new set, so a
+// removed sandbox's clients are refused from the next request on.
+func (p *Proxy) SetSandboxes(sandboxes []config.Sandbox) {
 	sbs := make([]sandbox, len(sandboxes))
 	for i, c := range sandboxes {
 		m := make(map[string]config.Rule, len(c.Allow))
@@ -53,16 +71,7 @@ func New(sandboxes []config.Sandbox, root *ca.CA, audit *slog.Logger) *Proxy {
 		}
 		sbs[i] = sandbox{id: c.ID, ip: net.ParseIP(c.SourceIP), token: c.Token, rules: m}
 	}
-	d := &net.Dialer{Timeout: 10 * time.Second}
-	return &Proxy{
-		sandboxes: sbs,
-		ca:        root,
-		audit:     audit,
-		// Never chain to another proxy from the environment: the allowlist is
-		// only meaningful if this process makes the connection itself.
-		transport: &http.Transport{Proxy: nil, DialContext: d.DialContext},
-		dial:      d.Dial,
-	}
+	p.sandboxes.Store(&sbs)
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -265,8 +274,9 @@ func (p *Proxy) identify(r *http.Request) *sandbox {
 	host, _, _ := net.SplitHostPort(r.RemoteAddr)
 	ip := net.ParseIP(host)
 	_, token, hasToken := proxyBasicAuth(r)
-	for i := range p.sandboxes {
-		sb := &p.sandboxes[i]
+	sbs := *p.sandboxes.Load()
+	for i := range sbs {
+		sb := &sbs[i]
 		if sb.ip != nil && !sb.ip.Equal(ip) {
 			continue
 		}

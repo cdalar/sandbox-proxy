@@ -11,6 +11,7 @@ Goal: the agent never holds real secrets, and can only reach what its task needs
 | Own CA, TLS interception, credential injection | done (M2) |
 | GitHub repo scoping (REST + git smart-HTTP), GraphQL blocked | done (M3) |
 | Per-sandbox policy (source IP / proxy token) | done (M4) |
+| Sandboxes added/removed at runtime from a directory | done (M5-A) |
 
 See [docs/plans/2026-12-09-sandbox-proxy-plan.md](docs/plans/2026-12-09-sandbox-proxy-plan.md) (Turkish).
 
@@ -28,6 +29,13 @@ password of HTTP Basic `Proxy-Authorization`; the user name is ignored) or by
 both. A client matching none gets 407 and reaches nothing. Each sandbox has its
 own allowlist and credentials, and every audit line names the sandbox. Several
 sandboxes may share a source IP only if each has a token.
+
+With `sandboxes_dir`, each `*.yaml` file in that directory is one more sandbox
+(same fields as an entry of `sandboxes`). The directory is checked every second,
+so a host can add a sandbox when it starts a VM and remove it when it destroys
+the VM, without restarting the proxy. Write files atomically (write elsewhere,
+then rename). A file that is invalid or conflicts with an earlier sandbox is
+skipped and logged; the others keep working.
 
 A rule with `inject` makes the proxy terminate TLS for that host with a leaf
 signed by its own CA (created on first start; the key is written with mode 0600)

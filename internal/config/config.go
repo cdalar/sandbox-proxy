@@ -22,6 +22,10 @@ type Config struct {
 	// Sandboxes are the clients the proxy serves, each with its own policy.
 	// A client that matches none is refused.
 	Sandboxes []Sandbox `yaml:"sandboxes"`
+	// SandboxesDir, if set, holds one YAML file per extra sandbox (*.yaml),
+	// re-read while running so sandboxes can come and go without a restart.
+	// Write files atomically (write elsewhere, then rename into place).
+	SandboxesDir string `yaml:"sandboxes_dir"`
 }
 
 // Sandbox is one client (e.g. one microVM) and what it may reach. It is
@@ -98,32 +102,41 @@ func Load(path string) (*Config, error) {
 	if c.Listen == "" {
 		return nil, fmt.Errorf("%s: listen is required", path)
 	}
+	if err := c.validateSandboxes(c.Sandboxes); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	return &c, nil
+}
+
+// validateSandboxes checks each sandbox and that together they can be told
+// apart.
+func (c *Config) validateSandboxes(sbs []Sandbox) error {
 	ids := map[string]bool{}
 	// Per source IP: how many sandboxes use it, and whether one of them has
 	// no token. Such a sandbox matches every client on that IP, including
 	// those meant for the others, so it must be the only one there.
 	ipUsers, ipOnly := map[string]int{}, map[string]bool{}
-	for _, sb := range c.Sandboxes {
+	for _, sb := range sbs {
 		if sb.ID == "" {
-			return nil, fmt.Errorf("%s: every sandbox needs an id", path)
+			return fmt.Errorf("every sandbox needs an id")
 		}
 		if ids[sb.ID] {
-			return nil, fmt.Errorf("%s: duplicate sandbox id %q", path, sb.ID)
+			return fmt.Errorf("duplicate sandbox id %q", sb.ID)
 		}
 		ids[sb.ID] = true
 		if err := c.validateSandbox(sb); err != nil {
-			return nil, fmt.Errorf("%s: sandbox %q: %w", path, sb.ID, err)
+			return fmt.Errorf("sandbox %q: %w", sb.ID, err)
 		}
 		if sb.SourceIP != "" {
 			ip := net.ParseIP(sb.SourceIP).String()
 			ipUsers[ip]++
 			ipOnly[ip] = ipOnly[ip] || sb.Token == nil
 			if ipUsers[ip] > 1 && ipOnly[ip] {
-				return nil, fmt.Errorf("%s: source_ip %s is shared by several sandboxes; each of them needs a token", path, ip)
+				return fmt.Errorf("source_ip %s is shared by several sandboxes; each of them needs a token", ip)
 			}
 		}
 	}
-	return &c, nil
+	return nil
 }
 
 func (c *Config) validateSandbox(sb Sandbox) error {
