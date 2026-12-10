@@ -92,3 +92,29 @@ Host'ta:
 - Audit log'daki deny host'ları ve hangilerinin gerçekten gerektiği. Bunlar `fc.egressProxy.allow` için önerilen varsayılan liste olacak.
 - Kontrol listesinde geçmeyen maddeler ve hata mesajları.
 - `claude-agent` imajındaki `gh` wrapper'ının ve `git-credential-boxctl`'ün proxy ile nasıl davrandığı.
+
+## İlk deneme: 2026-12-10, aimax
+
+Host: aimax (fcbr0 172.16.0.1/24, kernel `vmlinux-overlay2`, imaj `claude-agent.ext4`). onctl `c8e4d73` (#1518 sonrası `main`), `--detach` ile `onctl -p fc claude --egress proxy --repo cdalar/onctl-runner-test2`.
+
+- **Derleme hatası:** `.gitignore`'daki `sandbox-proxy` satırı `cmd/sandbox-proxy/` klasörünü de dışarıda bırakıyordu, o yüzden `main.go` repoya hiç girmemişti ve `go install` çalışmıyordu. Satır `/sandbox-proxy` oldu, `main.go` eklendi.
+- **VM'de geçenler:**
+  - Proxy değişkenleri ve CA `/etc/environment` ile ssh komutlarına ulaşıyor (birinci risk gerçekleşmedi).
+  - Claude yer tutucu token'la çalışıyor; proxy gerçeğini ekliyor (ikinci risk gerçekleşmedi).
+  - VM'in env'inde, dosyalarında ve onctl'in VM metadata'sında gerçek key yok.
+  - `example.com` 403; doğrudan çıkış (`--noproxy`) zaman aşımı; 22. port kapalı.
+  - Kendi reposuna clone ve push çalışıyor; başka bir repo 403.
+  - `gh api` REST kendi reposunda çalışıyor; GraphQL (`gh pr list`, `gh pr create`) 403, beklendiği gibi.
+- **Host'ta geçenler:**
+  - Her VM için `onctl_egress_<tap>` tablosu; sandbox dosyaları 0600.
+  - Pause tabloyu kaldırıyor, sandbox'ı bırakıyor; resume tabloyu geri getiriyor ve Claude yine çalışıyor.
+  - Destroy tabloyu ve sandbox dosyalarını siliyor.
+  - Aynı bridge'deki boxctl VM'leri etkilenmedi.
+- **Audit log'daki deny'ler** (allowlist boşken):
+  - `downloads.claude.ai`: Claude Code'un otomatik güncellemesi.
+  - `http-intake.logs.us5.datadoghq.com`: Claude Code telemetrisi.
+  - `herdr.dev`, `raw.githubusercontent.com`: imajın kurulumu.
+  - Hiçbiri Claude'un çalışması için gerekmedi. Varsayılan allowlist'i boş bırakmayı öneriyorum.
+- **Küçük bulgular:**
+  - Proxy'nin 403 gövdesi JSON değil, bu yüzden reddedilen bir `gh api` "invalid character 's'" diye anlaşılmaz bir hata veriyor.
+  - `HOME` değiştirilerek çalıştırılan onctl'de `onctl ssh` ve `resume`, `ssh.privateKey` ayarına rağmen `~/.ssh/id_rsa` aradı; `-k` ile geçildi. Nedeni araştırılmadı.
