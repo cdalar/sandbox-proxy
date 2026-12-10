@@ -69,17 +69,22 @@ Durum: plan onaylandı (2026-12-10). A tamamlandı; D için secret yönetimi ara
   - VM içinde `claude`, `git` ve `gh api` proxy üzerinden çalışır.
   - VM'in env'inde ve dosyalarında gerçek bir key bulunmaz.
 
-### D. Secret'ların host'a taşınması (karar gerekiyor)
+### D. Secret'ların yeri ve taşınması
 
-Proxy host'ta çalıştığı için gerçek secret'ların da host'ta olması gerekiyor.
+Araştırma: `docs/research/2026-12-10-secret-management.md`. Claude Code bulut oturumları, OpenShell, E2B, Docker Sandboxes ve Modal'ın hepsi aynı deseni kullanıyor: gerçek secret sandbox'ın dışında durur, dışarı giden istekte proxy tarafından eklenir, sandbox yalnızca bir yer tutucu görür.
 
-**Önerim:** CLI her çalıştırmada sandbox dosyasını (secret'lar ve repo listesi dahil) host'taki `/run/sandbox-proxy/` altına yazsın. `/run` bellekte tutulan bir dosya sistemi (tmpfs); host yeniden başladığında silinir. Çalıştırma bitince dosya silinir.
+**Önerilen iki aşama:**
 
-- **Güven modeli genişlemiyor.** Host zaten VM'in belleğini ve diskini okuyabiliyor. Secret'ı VM'den host'a taşımak riski azaltır, artırmaz.
-- **Taşıma yolu iki seçenekten biri:**
-  - host-agent'a yeni bir job alanı eklemek, ya da
-  - CLI'nın SSH ile doğrudan host'a yazması.
-- **Sonra (M6):** GitHub token'ı yerine, host'ta görev başına GitHub App token'ı üretilir. O zaman GitHub token'ı kullanıcının makinesinden hiç çıkmaz.
+1. **Şimdi (M5): CLI kontrol düzlemi rolünü üstlenir.**
+   - Her çalıştırmada onctl, sandbox dosyasını host'taki `/run/sandbox-proxy/sandboxes.d/<vm>.yaml` yoluna yazar. Dosya secret'ları, repo listesini ve proxy token'ını içerir. `/run` bellekte tutulan bir dosya sistemi (tmpfs) olduğu için dosya diske yazılmaz.
+   - Dosya VM silinince kaldırılır. Taşıma yolu host-agent'a eklenecek yeni bir job alanı ya da doğrudan SSH olabilir.
+   - VM'e yalnızca yer tutucular konur: `ANTHROPIC_API_KEY=proxy-injected`, `GH_TOKEN=proxy-injected`. Bu değişkenler tanımlı olmazsa `gh` ve `claude` çalışmayı reddediyor; proxy de yer tutucuyu her durumda gerçek değerle değiştiriyor.
+   - Güven modeli genişlemez: host zaten VM'in belleğini okuyabiliyor, secret'lar bugün de VM'de.
+
+2. **Sonra (M6): kontrol düzlemi boxctl controller'a geçer.**
+   - Secret'lar controller'da şifreli ve yalnızca yazılabilir tutulur, tıpkı Claude Code'un "network secrets"ı ve OpenShell'in gateway'i gibi.
+   - Host her VM için secret'ları controller'dan çeker ve yalnızca bellekte tutar.
+   - GitHub için kullanıcının geniş yetkili token'ı yerine, controller her görev için repo kapsamlı ve 1 saatlik bir GitHub App token'ı üretir.
 
 ### E. onctl CLI
 
@@ -93,7 +98,7 @@ Proxy host'ta çalıştığı için gerçek secret'ların da host'ta olması ger
 ## Bilinmeyenler
 
 - **Claude Code'un konuştuğu host'lar:** `api.anthropic.com` dışındakiler (telemetri, OAuth yenileme vb.) bilinmiyor. İlk denemede audit log'daki deny satırlarıyla ölçülmeli.
-- **OAuth token'ın header'ı:** `CLAUDE_CODE_OAUTH_TOKEN` ile giden header (`Authorization: Bearer`, ek bir beta header'ı var mı) doğrulanmalı.
+- **OAuth token'ın header'ı:** dokümana göre `Authorization: Bearer` ve `anthropic-beta`'da bir OAuth değeri. Beta değerinin tam metni hâlâ doğrulanmalı.
 - **Host'ta mevcut NAT/iptables kuralları:** host kurulum script'i görülmeden yeni kuralların bunlarla nasıl birleşeceği kesin değil.
 - **`claude-agent` imajındaki yardımcılar:** `git-credential-boxctl` ve `gh` wrapper'ının proxy ile nasıl davranacağı görülmeli. Bunun için `boxctl-images` reposu gerekiyor.
 
