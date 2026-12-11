@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -234,5 +235,36 @@ func TestGitHubAPIThroughProxy(t *testing.T) {
 	defer e.mu.Unlock()
 	if len(e.seen) != 1 || e.seen[0] != "/repos/cdalar/onctl/pulls Bearer real-token" {
 		t.Fatalf("upstream saw %q, want only the allowed request with the real token", e.seen)
+	}
+}
+
+// A request denied inside the tunnel looks like the upstream's answer, so its
+// body must be what a JSON API client can parse: gh shows the message of a
+// {"message": ...} body, and reports any other body as a parse error.
+func TestDeniedRequestCarriesJSONMessage(t *testing.T) {
+	e := newGitHubEnv(t)
+	cases := map[string]string{
+		"https://api.github.com/repos/cdalar/other/pulls": "repository cdalar/other is not allowed",
+		// The hint lets Claude switch to REST instead of retrying gh pr.
+		"https://api.github.com/graphql": "gh api repos/{owner}/{repo}/",
+	}
+	for u, want := range cases {
+		req, _ := http.NewRequest("POST", u, bytes.NewReader(nil))
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var body struct{ Message string }
+		err = json.NewDecoder(resp.Body).Decode(&body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatalf("%s: body is not JSON: %v", u, err)
+		}
+		if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "application/json") {
+			t.Errorf("%s: Content-Type %q", u, ct)
+		}
+		if !strings.HasPrefix(body.Message, "sandbox-proxy: ") || !strings.Contains(body.Message, want) {
+			t.Errorf("%s: message %q, want it from sandbox-proxy and containing %q", u, body.Message, want)
+		}
 	}
 }

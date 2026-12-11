@@ -27,7 +27,7 @@ func githubRepo(host string, u *url.URL, repos []string) string {
 	switch strings.ToLower(host) {
 	case "api.github.com":
 		if seg[0] == "graphql" {
-			return "GraphQL is not allowed: the repository is in the request body"
+			return "GraphQL is not allowed: the repository is in the request body; use the REST API instead, such as gh api repos/{owner}/{repo}/pulls"
 		}
 		if len(seg) < 3 || seg[0] != "repos" {
 			return "only /repos/{owner}/{repo} paths are allowed"

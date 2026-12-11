@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -192,13 +193,19 @@ func (p *Proxy) relay(req *http.Request, target, host string, rule config.Rule) 
 }
 
 func errResponse(req *http.Request, status int, msg string) *http.Response {
-	body := "sandbox-proxy: " + msg + "\n"
+	// The client believes it is talking to the upstream, and clients of JSON
+	// APIs (gh among them) parse every error body as JSON. GitHub's error
+	// shape, {"message": ...}, gets the reason shown instead of a parse error.
+	b, _ := json.Marshal(struct {
+		Message string `json:"message"`
+	}{"sandbox-proxy: " + msg})
+	body := string(b) + "\n"
 	return &http.Response{
 		StatusCode:    status,
 		ProtoMajor:    1,
 		ProtoMinor:    1,
 		Request:       req,
-		Header:        http.Header{"Content-Type": {"text/plain; charset=utf-8"}},
+		Header:        http.Header{"Content-Type": {"application/json; charset=utf-8"}},
 		ContentLength: int64(len(body)),
 		Body:          io.NopCloser(strings.NewReader(body)),
 	}
