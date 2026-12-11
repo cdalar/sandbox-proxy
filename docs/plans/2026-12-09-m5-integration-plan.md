@@ -106,7 +106,7 @@ Araştırma: `docs/research/2026-12-10-secret-management.md`. Claude Code bulut 
 - **Host'ta mevcut NAT/iptables kuralları:** host kurulum script'i görülmeden yeni kuralların bunlarla nasıl birleşeceği kesin değil.
 - **`claude-agent` imajındaki yardımcılar:** `git-credential-boxctl` ve `gh` wrapper'ının proxy ile nasıl davranacağı görülmeli. Bunun için `boxctl-images` reposu gerekiyor.
 
-- **`/etc/environment` ssh komutlarına uygulanıyor mu:** onctl VM'de komutları ssh ile çalıştırıyor. Proxy değişkenleri ancak imajın sshd'si PAM (`pam_env`) kullanıyorsa bu komutlara ulaşıyor. Ulaşmazsa trafik proxy'ye gitmez ve firewall'da düşer: güvenli ama çalışmaz.
+- **`/etc/environment` ssh komutlarına uygulanıyor mu:** onctl VM'de komutları ssh ile çalıştırıyor. Proxy değişkenleri ancak imajın sshd'si PAM (`pam_env`) kullanıyorsa bu komutlara ulaşıyor. Ulaşmazsa trafik proxy'ye gitmez ve firewall'da düşer: güvenli ama çalışmaz. Debian/Ubuntu sshd'sinde bu varsayılan olarak çalışıyor (denendi); risk PAM'siz imajlarda.
 - **`gh` ve GraphQL:** `github_repos` verilen bir kuralda proxy `/graphql`'i reddediyor. `gh pr create` gibi komutlar bu yüzden çalışmaz; `gh api` ile REST yolları çalışır. Bu yüzden `--task`, `--issue` ve `--pr` şimdilik `--egress` ile birlikte kullanılamıyor.
 
 ## Sıra

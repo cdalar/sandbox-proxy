@@ -81,7 +81,10 @@ Host'ta:
 
 ## Bilinen riskler
 
-- **Proxy değişkenleri ssh komutlarına ulaşmayabilir.** onctl komutları VM'de ssh ile çalıştırıyor. `/etc/environment` ancak imajın sshd'si PAM (`pam_env`) kullanıyorsa bu komutlara uygulanıyor. Uygulanmazsa audit log'da hiç istek görünmez ve kurulum ağ hatasıyla durur. Çözüm imaj tarafında, ya da onctl'in değişkenleri komutlara kendisi vermesi gerekir.
+- **Proxy değişkenleri ssh komutlarına ulaşmayabilir.** onctl komutları VM'de ssh ile çalıştırıyor. `/etc/environment` ancak imajın sshd'si PAM (`pam_env`) kullanıyorsa bu komutlara uygulanıyor.
+  - Debian ve Ubuntu'nun sshd'sinde bu varsayılan olarak açık: `UsePAM yes`, ve `/etc/pam.d/sshd` içindeki `pam_env` `/etc/environment`'ı okuyor. `claude-agent` imajı bu yüzden etkilenmemeli (Debian tabanlı, `openssh-server`).
+  - Bu, Ubuntu 24.04'ün sshd'siyle denendi (2026-12-10): `ssh host 'echo $HTTPS_PROXY'` gibi etkileşimsiz bir komut değeri görüyor.
+  - PAM'siz bir imajda (örneğin Alpine'in sshd'si) değişkenler komutlara ulaşmaz. O zaman audit log'da hiç istek görünmez ve kurulum ağ hatasıyla durur.
 - **Claude Code yer tutucu token'ı reddedebilir.** Yer tutucular gerçek token'lara benzetildi (`sk-ant-oat01-...`, `sk-ant-api03-...`), ama Claude Code'un yerel bir kontrol yapıp yapmadığı bilinmiyor.
 - **Host'taki mevcut NAT/iptables kuralları.** onctl'in kuralları `bridge` ailesinde ve `prerouting` aşamasında, IP katmanındaki kurallardan önce çalışıyor. Yine de host kurulum script'indeki kurallarla birlikte denenmeli.
 
