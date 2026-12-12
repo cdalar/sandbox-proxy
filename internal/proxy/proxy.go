@@ -83,9 +83,11 @@ func (p *Proxy) SetSandboxes(sandboxes []config.Sandbox) {
 }
 
 func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	host := r.URL.Hostname()
+	host, port := r.URL.Hostname(), r.URL.Port()
 	if r.Method == http.MethodConnect {
-		host, _, _ = net.SplitHostPort(r.Host)
+		host, port, _ = net.SplitHostPort(r.Host)
+	} else if port == "" {
+		port = "80"
 	}
 	sb := p.identify(r)
 	if sb == nil {
@@ -99,6 +101,11 @@ func (p *Proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		p.record(r, host, "deny", http.StatusForbidden)
 		http.Error(w, "sandbox-proxy: host not allowed: "+host, http.StatusForbidden)
+		return
+	}
+	if !rule.AllowsPort(port) {
+		p.record(r, host, "deny", http.StatusForbidden)
+		http.Error(w, "sandbox-proxy: port "+port+" of "+host+" not allowed", http.StatusForbidden)
 		return
 	}
 	switch {
@@ -319,7 +326,22 @@ func (p *Proxy) forward(w http.ResponseWriter, r *http.Request, host string) {
 		}
 	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	_, _ = io.Copy(flushWriter{w, http.NewResponseController(w)}, resp.Body)
+}
+
+// flushWriter passes each write on at once, so a streamed response (an LLM's
+// server-sent events) arrives as it's produced, not when a buffer fills.
+type flushWriter struct {
+	w  io.Writer
+	rc *http.ResponseController
+}
+
+func (f flushWriter) Write(b []byte) (int, error) {
+	n, err := f.w.Write(b)
+	if err == nil {
+		err = f.rc.Flush()
+	}
+	return n, err
 }
 
 // identify returns the sandbox the request comes from, or nil. A sandbox

@@ -26,6 +26,8 @@ sandboxes:
       - host: ado.internal                    # Azure DevOps Server: git and REST of this repo only
         azure_devops_repos: [DefaultCollection/proj/repo]
         inject: {basic_user: pat, from_file: /run/sandbox-proxy/task-42/ado-pat}
+      - host: 10.0.0.1                        # a local LLM server over plain HTTP
+        ports: [8080]                         # and nothing else on that machine
 
   - id: task-43
     source_ip: 172.16.0.6

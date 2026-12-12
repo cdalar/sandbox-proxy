@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -58,8 +59,12 @@ type CA struct {
 
 // Rule allows one destination host.
 type Rule struct {
-	// Host is an exact hostname, matched case-insensitively and on any port.
+	// Host is an exact hostname, matched case-insensitively.
 	Host string `yaml:"host"`
+	// Ports, if set, are the only ports of Host the rule allows; otherwise it
+	// allows any. Set it for a host that also serves things the sandbox must
+	// not reach, such as the proxy's own machine.
+	Ports []int `yaml:"ports"`
 	// Inject, if set, makes the proxy intercept TLS to Host and set a header
 	// from a secret the sandbox never sees.
 	Inject *Inject `yaml:"inject"`
@@ -73,6 +78,15 @@ type Rule struct {
 	// before the project: "DefaultCollection" or "tfs/DefaultCollection" on
 	// Azure DevOps Server, the organization on dev.azure.com.
 	AzureDevOpsRepos []string `yaml:"azure_devops_repos"`
+}
+
+// AllowsPort reports whether the rule covers port.
+func (r Rule) AllowsPort(port string) bool {
+	if len(r.Ports) == 0 {
+		return true
+	}
+	n, err := strconv.Atoi(port)
+	return err == nil && slices.Contains(r.Ports, n)
 }
 
 // Intercepts reports whether the proxy must terminate TLS for this rule to
@@ -166,6 +180,11 @@ func (c *Config) validateSandbox(sb Sandbox) error {
 	for i, r := range sb.Allow {
 		if r.Host == "" {
 			return fmt.Errorf("allow[%d].host is required", i)
+		}
+		for _, port := range r.Ports {
+			if port < 1 || port > 65535 {
+				return fmt.Errorf("allow[%d].ports: %d is not a port", i, port)
+			}
 		}
 		if r.Inject != nil {
 			if err := r.Inject.validate(); err != nil {

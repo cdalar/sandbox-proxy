@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -8,9 +9,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/cdalar/sandbox-proxy/internal/config"
 )
@@ -180,4 +183,67 @@ func TestRemovedSandboxIsRefused(t *testing.T) {
 	if s := get(); s != http.StatusProxyAuthRequired || hits.Load() != 1 {
 		t.Fatalf("after removal: status %d, upstream hits %d", s, hits.Load())
 	}
+}
+
+// A rule with ports opens those ports of its host only, over CONNECT and plain
+// HTTP: an LLM server on the proxy's machine must not open the rest of it.
+func TestRulePorts(t *testing.T) {
+	for _, useTLS := range []bool{false, true} {
+		up, hits := upstream(t, useTLS)
+		other, otherHits := upstream(t, useTLS)
+		u, _ := url.Parse(up.URL)
+		port, err := strconv.Atoi(u.Port())
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := httptest.NewServer(New(local([]config.Rule{{Host: "127.0.0.1", Ports: []int{port}}}), nil, slog.New(slog.DiscardHandler)))
+		t.Cleanup(p.Close)
+		get := func(s *httptest.Server) int {
+			var base *http.Client
+			if useTLS {
+				base = s.Client()
+			}
+			resp, err := client(p.URL, base).Get(s.URL)
+			if err != nil {
+				return 0 // a refused CONNECT
+			}
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+		if got := get(up); got != 200 || hits.Load() != 1 {
+			t.Errorf("tls=%v: allowed port: status %d, %d hits", useTLS, got, hits.Load())
+		}
+		if got := get(other); got == 200 || otherHits.Load() != 0 {
+			t.Errorf("tls=%v: other port: status %d, %d hits", useTLS, got, otherHits.Load())
+		}
+	}
+	if r := (config.Rule{Ports: []int{80}}); !r.AllowsPort("80") || r.AllowsPort("") || r.AllowsPort("8080") {
+		t.Error("AllowsPort")
+	}
+}
+
+// A streamed plain-HTTP response reaches the client as it's produced: the
+// upstream here finishes only once the client has read the first event.
+func TestForwardStreams(t *testing.T) {
+	read := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "data: 1\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-read:
+		case <-time.After(5 * time.Second):
+			t.Error("the first event never reached the client")
+		}
+	}))
+	t.Cleanup(up.Close)
+	p, _ := start(t, "127.0.0.1")
+	resp, err := client(p.URL, nil).Get(up.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if line, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil || line != "data: 1\n" {
+		t.Errorf("first event %q, %v", line, err)
+	}
+	close(read)
 }
