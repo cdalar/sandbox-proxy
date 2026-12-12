@@ -76,7 +76,10 @@ endpoints; `annotatedtags` is denied. Inject the PAT with
 connects to intercepted hosts, for servers with certificates from an internal
 CA.
 
-Hosts match exactly (case-insensitive) on any port. The proxy alone cannot stop a
+Hosts match exactly (case-insensitive), on any port unless the rule lists
+`ports`. List them for a host that also serves things the sandbox must not reach,
+such as an LLM server on the proxy's own machine: without `ports` the sandbox
+would reach everything listening there. The proxy alone cannot stop a
 sandbox from bypassing it: firewall the sandbox so its only egress is the proxy.
 
 ## License
