@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 
 	"github.com/cdalar/sandbox-proxy/internal/ca"
 	"github.com/cdalar/sandbox-proxy/internal/config"
@@ -94,7 +96,7 @@ func newGitHubEnv(t *testing.T) *githubEnv {
 			backend.ServeHTTP(w, r)
 			return
 		}
-		_, _ = io.WriteString(w, "ok")
+		_, _ = io.Copy(w, r.Body) // echoed, so tests see what reached upstream
 	}))
 	t.Cleanup(up.Close)
 
@@ -265,6 +267,116 @@ func TestDeniedRequestCarriesJSONMessage(t *testing.T) {
 		}
 		if !strings.HasPrefix(body.Message, "sandbox-proxy: ") || !strings.Contains(body.Message, want) {
 			t.Errorf("%s: message %q, want it from sandbox-proxy and containing %q", u, body.Message, want)
+		}
+	}
+}
+
+// A sandbox may push branches, but not delete them or push anything else, such
+// as tags. A denied push never reaches upstream.
+func TestGitPushOnlyUpdatesBranches(t *testing.T) {
+	e := newGitHubEnv(t)
+	e.bareRepo(t, "cdalar/onctl.git")
+	work := t.TempDir()
+	for _, args := range [][]string{
+		{"clone", "-q", "https://github.com/cdalar/onctl.git", "onctl"},
+		{"-C", "onctl", "commit", "-q", "--allow-empty", "-m", "first"},
+		{"-C", "onctl", "push", "-q", "origin", "HEAD:main", "HEAD:feature"},
+		{"-C", "onctl", "tag", "v1"},
+	} {
+		if out, err := e.git(t, work, args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	denied := [][]string{
+		{"push", "origin", "v1"},
+		{"push", "origin", "--delete", "feature"},
+		{"push", "origin", "HEAD:refs/notes/x"},
+		{"push", "origin", "HEAD:main", "v1"}, // one bad ref denies the whole push
+	}
+	for _, args := range denied {
+		e.mu.Lock()
+		before := len(e.seen)
+		e.mu.Unlock()
+		if out, err := e.git(t, filepath.Join(work, "onctl"), args...); err == nil {
+			t.Errorf("git %v succeeded:\n%s", args, out)
+		}
+		e.mu.Lock()
+		for _, s := range e.seen[before:] {
+			if strings.Contains(s, "git-receive-pack ") {
+				t.Errorf("git %v: denied push reached upstream: %s", args, s)
+			}
+		}
+		e.mu.Unlock()
+	}
+	out, err := e.git(t, "", "--git-dir", filepath.Join(e.gitRoot, "cdalar/onctl.git"), "for-each-ref", "--format=%(refname)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(out); strings.Join(got, " ") != "refs/heads/feature refs/heads/main" {
+		t.Errorf("upstream refs %v, want only the two branches", got)
+	}
+}
+
+// The REST API's git references endpoint follows the same rules as git push.
+func TestGitHubAPIRefsOnlyUpdateBranches(t *testing.T) {
+	e := newGitHubEnv(t)
+	const refs = "https://api.github.com/repos/cdalar/onctl/git/refs"
+	cases := []struct {
+		method, url, body string
+		want              int
+	}{
+		{"POST", refs, `{"ref":"refs/heads/x","sha":"abc"}`, 200},
+		{"POST", refs, `{"ref":"refs/tags/v1","sha":"abc"}`, 403},
+		{"POST", refs, `{"ref":"refs/tags/v1","Ref":"refs/heads/x"}`, 403}, // GitHub reads "ref"
+		{"POST", refs, `{"sha":"abc"}`, 403},
+		{"PATCH", refs + "/heads/x", `{"sha":"abc","force":true}`, 200},
+		{"PATCH", refs + "/tags/v1", `{"sha":"abc"}`, 403},
+		{"DELETE", refs + "/heads/x", "", 403},
+		{"DELETE", refs + "/tags/v1", "", 403},
+		{"GET", refs + "/tags/v1", "", 200},
+	}
+	for _, c := range cases {
+		req, _ := http.NewRequest(c.method, c.url, strings.NewReader(c.body))
+		resp, err := e.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != c.want {
+			t.Errorf("%s %s %s: status %d, want %d", c.method, c.url, c.body, resp.StatusCode, c.want)
+		}
+		if c.want == 200 && string(got) != c.body {
+			t.Errorf("%s %s: upstream got body %q, want %q", c.method, c.url, got, c.body)
+		}
+	}
+}
+
+// receivePack must hand the whole body on unchanged, however the reads that
+// check it split it.
+func TestReceivePackPutsBackTheBody(t *testing.T) {
+	pkt := func(s string) string { return fmt.Sprintf("%04x%s", len(s)+4, s) }
+	old, new := strings.Repeat("0", 40), strings.Repeat("a", 40)
+	body := pkt(old+" "+new+" refs/heads/x\x00report-status\n") + "0000" + "PACK...rest of the pack"
+	req := httptest.NewRequest("POST", "https://github.com/o/r.git/git-receive-pack", iotest.OneByteReader(strings.NewReader(body)))
+	if reason := receivePack(req); reason != "" {
+		t.Fatalf("denied: %s", reason)
+	}
+	got, _ := io.ReadAll(req.Body)
+	if string(got) != body {
+		t.Fatalf("body after the check %q, want %q", got, body)
+	}
+	for name, b := range map[string]string{
+		"delete":         pkt(new+" "+old+" refs/heads/x\x00report-status\n") + "0000",
+		"tag":            pkt(old+" "+new+" refs/tags/v1\x00report-status\n") + "0000",
+		"second command": pkt(old+" "+new+" refs/heads/x\x00report-status\n") + pkt(old+" "+new+" refs/tags/v1\n") + "0000",
+		"no flush":       pkt(old + " " + new + " refs/heads/x\n"),
+		"bad length":     "zzzz",
+		"short length":   "0003",
+	} {
+		req := httptest.NewRequest("POST", "https://github.com/o/r.git/git-receive-pack", strings.NewReader(b))
+		if receivePack(req) == "" {
+			t.Errorf("%s: allowed", name)
 		}
 	}
 }

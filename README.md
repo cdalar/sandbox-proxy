@@ -49,7 +49,13 @@ and allows only paths that name one of the listed repositories:
 `/repos/{owner}/{repo}/...` on the API and git smart-HTTP / LFS paths on
 github.com. Everything else is denied, including `/graphql` (the repository is in
 the body) and cross-repository endpoints such as `/search` or `/user`. Paths that
-are not canonical (dot segments, `//`, encoded slashes) are denied. Use
+are not canonical (dot segments, `//`, encoded slashes) are denied. Writes to
+refs are limited to branches: a git push that deletes a ref or updates anything
+outside `refs/heads/` (tags, notes) is denied as a whole, and so are the same
+changes through the API's `/repos/{owner}/{repo}/git/refs` (DELETE, or a
+non-branch ref in POST or PATCH). Other API endpoints that touch refs, such as
+releases (which create tags) or branch renames, are left to the token's
+permissions. Use
 `inject: {basic_user: x-access-token, ...}` on github.com for git. Block SSH
 (port 22) at the firewall so git cannot go around the proxy.
 
