@@ -78,6 +78,22 @@ type githubEnv struct {
 }
 
 func newGitHubEnv(t *testing.T) *githubEnv {
+	repos := []string{"cdalar/onctl"}
+	return newRepoEnv(t, func(secret string) []config.Rule {
+		return []config.Rule{
+			{Host: "api.github.com", GitHubRepos: repos,
+				Inject: &config.Inject{Header: "Authorization", Prefix: "Bearer ", Source: config.Source{FromFile: secret}}},
+			{Host: "github.com", GitHubRepos: repos,
+				Inject: &config.Inject{BasicUser: "x-access-token", Source: config.Source{FromFile: secret}}},
+		}
+	})
+}
+
+// newRepoEnv runs the proxy with the rules makeRules returns for a secret
+// file holding "real-token". Every upstream connection goes to one local TLS
+// server, which serves git over HTTP for any path ending in a git service
+// (repositories under gitRoot) and echoes every other request's body.
+func newRepoEnv(t *testing.T, makeRules func(secret string) []config.Rule) *githubEnv {
 	dir := t.TempDir()
 	e := &githubEnv{gitRoot: filepath.Join(dir, "git"), caPath: filepath.Join(dir, "ca.crt")}
 	secret := filepath.Join(dir, "token")
@@ -92,7 +108,7 @@ func newGitHubEnv(t *testing.T) *githubEnv {
 		e.mu.Lock()
 		e.seen = append(e.seen, r.URL.Path+" "+r.Header.Get("Authorization"))
 		e.mu.Unlock()
-		if r.Host == "github.com" || strings.HasPrefix(r.Host, "github.com:") {
+		if p := r.URL.Path; strings.HasSuffix(p, "/info/refs") || strings.HasSuffix(p, "/git-upload-pack") || strings.HasSuffix(p, "/git-receive-pack") {
 			backend.ServeHTTP(w, r)
 			return
 		}
@@ -104,14 +120,7 @@ func newGitHubEnv(t *testing.T) *githubEnv {
 	if err != nil {
 		t.Fatal(err)
 	}
-	repos := []string{"cdalar/onctl"}
-	rules := []config.Rule{
-		{Host: "api.github.com", GitHubRepos: repos,
-			Inject: &config.Inject{Header: "Authorization", Prefix: "Bearer ", Source: config.Source{FromFile: secret}}},
-		{Host: "github.com", GitHubRepos: repos,
-			Inject: &config.Inject{BasicUser: "x-access-token", Source: config.Source{FromFile: secret}}},
-	}
-	p := New(local(rules), root, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	p := New(local(makeRules(secret)), root, slog.New(slog.NewJSONHandler(io.Discard, nil)))
 	upRoots := x509.NewCertPool()
 	upRoots.AddCert(up.Certificate())
 	upAddr := up.Listener.Addr().String()

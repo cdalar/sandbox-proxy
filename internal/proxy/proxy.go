@@ -8,8 +8,10 @@ import (
 	"context"
 	"crypto/subtle"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -53,7 +55,12 @@ func New(sandboxes []config.Sandbox, root *ca.CA, audit *slog.Logger) *Proxy {
 		audit: audit,
 		// Never chain to another proxy from the environment: the allowlist is
 		// only meaningful if this process makes the connection itself.
-		transport: &http.Transport{Proxy: nil, DialContext: d.DialContext},
+		// DisableCompression: relay the client's Accept-Encoding and the
+		// upstream's body as they are. Otherwise the transport asks for gzip
+		// itself and decompresses, which drops Content-Length; the answer then
+		// has no length on a kept-alive connection, and the client waits for
+		// its end forever.
+		transport: &http.Transport{Proxy: nil, DialContext: d.DialContext, DisableCompression: true},
 		dial:      d.Dial,
 	}
 	p.SetSandboxes(sandboxes)
@@ -166,10 +173,17 @@ func (p *Proxy) relay(req *http.Request, target, host string, rule config.Rule) 
 			return errResponse(req, http.StatusForbidden, reason)
 		}
 		if reason := githubRefs(host, req); reason != "" {
+			return p.denyRefs(req, host, reason)
+		}
+	}
+	if len(rule.AzureDevOpsRepos) > 0 {
+		reason, kind, rest := azureDevOpsRepo(req.URL, rule.AzureDevOpsRepos)
+		if reason != "" {
 			p.record(req, host, "deny", http.StatusForbidden)
-			resp := errResponse(req, http.StatusForbidden, reason)
-			resp.Close = true // the rest of the request body is left unread
-			return resp
+			return errResponse(req, http.StatusForbidden, reason)
+		}
+		if reason := azureDevOpsRefs(req, kind, rest); reason != "" {
+			return p.denyRefs(req, host, reason)
 		}
 	}
 	if in := rule.Inject; in != nil {
@@ -196,6 +210,33 @@ func (p *Proxy) relay(req *http.Request, target, host string, rule config.Rule) 
 	}
 	p.record(req, host, "allow", resp.StatusCode)
 	return resp
+}
+
+// denyRefs refuses a request whose body may be partly unread, so the
+// connection is closed after the answer.
+func (p *Proxy) denyRefs(req *http.Request, host, reason string) *http.Response {
+	p.record(req, host, "deny", http.StatusForbidden)
+	resp := errResponse(req, http.StatusForbidden, reason)
+	resp.Close = true
+	return resp
+}
+
+// TrustUpstream adds the PEM certificates in pem to the roots the proxy
+// trusts, besides the system's, when it connects to intercepted hosts.
+func (p *Proxy) TrustUpstream(pem []byte) error {
+	roots, err := x509.SystemCertPool()
+	if err != nil {
+		roots = x509.NewCertPool()
+	}
+	if !roots.AppendCertsFromPEM(pem) {
+		return errors.New("no certificates found")
+	}
+	t, ok := p.transport.(*http.Transport)
+	if !ok {
+		return errors.New("transport is not an *http.Transport")
+	}
+	t.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	return nil
 }
 
 func errResponse(req *http.Request, status int, msg string) *http.Response {

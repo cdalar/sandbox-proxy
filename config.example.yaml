@@ -8,6 +8,7 @@ ca:                    # created on first start if neither file exists
 # Clients matching no sandbox get 407. Trust source_ip only if the host drops
 # spoofed source addresses on each sandbox's interface.
 sandboxes_dir: /run/sandbox-proxy/sandboxes.d   # one *.yaml per sandbox, reloaded while running
+upstream_ca: /etc/sandbox-proxy/internal-ca.pem # optional: extra roots for intercepted upstreams (internal CA)
 sandboxes:
   - id: task-42
     source_ip: 172.16.0.2
@@ -22,6 +23,9 @@ sandboxes:
         github_repos: [cdalar/onctl]          # git clone/fetch/push of this repo only
         inject: {basic_user: x-access-token, from_file: /run/sandbox-proxy/task-42/gh-token}
       - host: proxy.golang.org                # no inject: TLS passes through, allowlist only
+      - host: ado.internal                    # Azure DevOps Server: git and REST of this repo only
+        azure_devops_repos: [DefaultCollection/proj/repo]
+        inject: {basic_user: pat, from_file: /run/sandbox-proxy/task-42/ado-pat}
 
   - id: task-43
     source_ip: 172.16.0.6

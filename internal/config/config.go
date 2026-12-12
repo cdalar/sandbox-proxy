@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"slices"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -26,6 +27,11 @@ type Config struct {
 	// re-read while running so sandboxes can come and go without a restart.
 	// Write files atomically (write elsewhere, then rename into place).
 	SandboxesDir string `yaml:"sandboxes_dir"`
+	// UpstreamCA, if set, is a PEM file of extra root certificates the proxy
+	// trusts, besides the system's, when it connects to an intercepted host:
+	// for servers with certificates from an internal CA, such as an on-prem
+	// Azure DevOps Server.
+	UpstreamCA string `yaml:"upstream_ca"`
 }
 
 // Sandbox is one client (e.g. one microVM) and what it may reach. It is
@@ -61,12 +67,18 @@ type Rule struct {
 	// requests for these "owner/repo" names. Host must be api.github.com (REST)
 	// or github.com (git over HTTPS); every other path on it is denied.
 	GitHubRepos []string `yaml:"github_repos"`
+	// AzureDevOpsRepos, if set, makes the proxy intercept TLS to Host and allow
+	// only git and the REST API's git repository paths of these
+	// repositories, each "collection/project/repo". The collection is the path
+	// before the project: "DefaultCollection" or "tfs/DefaultCollection" on
+	// Azure DevOps Server, the organization on dev.azure.com.
+	AzureDevOpsRepos []string `yaml:"azure_devops_repos"`
 }
 
 // Intercepts reports whether the proxy must terminate TLS for this rule to
 // see the requests inside. Rules that don't pass TLS through untouched.
 func (r Rule) Intercepts() bool {
-	return r.Inject != nil || len(r.GitHubRepos) > 0
+	return r.Inject != nil || len(r.GitHubRepos) > 0 || len(r.AzureDevOpsRepos) > 0
 }
 
 // Inject sets one request header to Prefix + the secret, or, with BasicUser,
@@ -163,8 +175,11 @@ func (c *Config) validateSandbox(sb Sandbox) error {
 		if err := validateGitHubRepos(r); err != nil {
 			return fmt.Errorf("allow[%d].github_repos: %w", i, err)
 		}
+		if err := validateAzureDevOpsRepos(r); err != nil {
+			return fmt.Errorf("allow[%d].azure_devops_repos: %w", i, err)
+		}
 		if r.Intercepts() && (c.CA.Cert == "" || c.CA.Key == "") {
-			return fmt.Errorf("ca.cert and ca.key are required for inject and github_repos")
+			return fmt.Errorf("ca.cert and ca.key are required for inject, github_repos and azure_devops_repos")
 		}
 	}
 	return nil
@@ -181,6 +196,22 @@ func validateGitHubRepos(r Rule) error {
 		parts := strings.Split(repo, "/")
 		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
 			return fmt.Errorf("%q is not owner/repo", repo)
+		}
+	}
+	return nil
+}
+
+func validateAzureDevOpsRepos(r Rule) error {
+	if len(r.AzureDevOpsRepos) == 0 {
+		return nil
+	}
+	if len(r.GitHubRepos) > 0 {
+		return fmt.Errorf("a rule can't have both github_repos and azure_devops_repos")
+	}
+	for _, repo := range r.AzureDevOpsRepos {
+		parts := strings.Split(repo, "/")
+		if len(parts) < 3 || slices.Contains(parts, "") {
+			return fmt.Errorf("%q is not collection/project/repo", repo)
 		}
 	}
 	return nil

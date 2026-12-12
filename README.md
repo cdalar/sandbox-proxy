@@ -59,6 +59,23 @@ permissions. Use
 `inject: {basic_user: x-access-token, ...}` on github.com for git. Block SSH
 (port 22) at the firewall so git cannot go around the proxy.
 
+`azure_devops_repos` (any host: Azure DevOps Server or dev.azure.com) works the
+same way for Azure DevOps. Each entry is `collection/project/repo`, where the
+collection is the path before the project (`DefaultCollection`,
+`tfs/DefaultCollection`, or the organization on dev.azure.com). Only git
+(`/{collection}/{project}/_git/{repo}/...`) and the REST API's repository paths
+(`/{collection}/{project}/_apis/git/repositories/{repo}/...`) are allowed, with
+the repository named by name: a repository ID could be any repository. Paths
+match without regard to case, as Azure DevOps matches them. Pushes are limited
+to branches as above, over git and over the REST API's `refs` and `pushes`
+endpoints; `annotatedtags` is denied. Inject the PAT with
+`inject: {basic_user: pat, ...}`. Completing a pull request with
+`deleteSourceBranch` is left to the PAT's permissions.
+
+`upstream_ca` adds a PEM file of root certificates the proxy trusts when it
+connects to intercepted hosts, for servers with certificates from an internal
+CA.
+
 Hosts match exactly (case-insensitive) on any port. The proxy alone cannot stop a
 sandbox from bypassing it: firewall the sandbox so its only egress is the proxy.
 
