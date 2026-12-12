@@ -165,6 +165,12 @@ func (p *Proxy) relay(req *http.Request, target, host string, rule config.Rule) 
 			p.record(req, host, "deny", http.StatusForbidden)
 			return errResponse(req, http.StatusForbidden, reason)
 		}
+		if reason := githubRefs(host, req); reason != "" {
+			p.record(req, host, "deny", http.StatusForbidden)
+			resp := errResponse(req, http.StatusForbidden, reason)
+			resp.Close = true // the rest of the request body is left unread
+			return resp
+		}
 	}
 	if in := rule.Inject; in != nil {
 		secret, err := in.Secret()
