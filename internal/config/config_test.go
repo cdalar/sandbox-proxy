@@ -88,6 +88,30 @@ func TestLoadGitHubRepos(t *testing.T) {
 	}
 }
 
+func TestLoadAzureDevOpsRepos(t *testing.T) {
+	t.Setenv("TEST_PAT", "t")
+	ca := "listen: :3128\nca: {cert: /x/c, key: /x/k}\nupstream_ca: /x/internal.pem\nsandboxes:\n  - id: t\n    source_ip: 127.0.0.1\n    allow:\n"
+	ok := ca + "      - host: ado.internal\n        azure_devops_repos: [DefaultCollection/proj/repo, tfs/Coll/proj/repo]\n        inject: {basic_user: pat, from_env: TEST_PAT}\n"
+	c, err := Load(write(t, ok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.UpstreamCA != "/x/internal.pem" || !c.Sandboxes[0].Allow[0].Intercepts() {
+		t.Errorf("upstream_ca %q, intercepts %v", c.UpstreamCA, c.Sandboxes[0].Allow[0].Intercepts())
+	}
+	bad := map[string]string{
+		"two parts":   ca + "      - host: ado.internal\n        azure_devops_repos: [proj/repo]\n",
+		"empty part":  ca + "      - host: ado.internal\n        azure_devops_repos: [Coll//repo]\n",
+		"with github": ca + "      - host: github.com\n        github_repos: [a/b]\n        azure_devops_repos: [c/p/r]\n",
+		"no ca":       "listen: :3128\nsandboxes:\n  - id: t\n    source_ip: 127.0.0.1\n    allow:\n      - host: ado.internal\n        azure_devops_repos: [c/p/r]\n",
+	}
+	for name, cfg := range bad {
+		if _, err := Load(write(t, cfg)); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
 func TestLoadSandboxes(t *testing.T) {
 	t.Setenv("TEST_TOKEN", "t")
 	head := "listen: :3128\nsandboxes:\n"

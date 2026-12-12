@@ -58,6 +58,15 @@ func run(path string) error {
 		logger.Warn("sandbox skipped", "err", err)
 	}
 	p := proxy.New(sbs, root, slog.New(slog.NewJSONHandler(audit, nil)))
+	if cfg.UpstreamCA != "" {
+		pem, err := os.ReadFile(cfg.UpstreamCA)
+		if err == nil {
+			err = p.TrustUpstream(pem)
+		}
+		if err != nil {
+			return fmt.Errorf("upstream_ca: %w", err)
+		}
+	}
 	if cfg.SandboxesDir != "" {
 		go cfg.WatchSandboxes(ctx, time.Second, func(sbs []config.Sandbox) {
 			p.SetSandboxes(sbs)
