@@ -1,6 +1,6 @@
 # M5: sandbox-proxy'yi boxctl host'larına bağlama: plan
 
-Durum (2026-12-10): A, B, C, D (ilk aşama) ve E tamamlandı. Geriye gerçek bir host'ta deneme kaldı: `docs/plans/2026-12-10-m5-host-trial.md`.
+Durum (2026-12-10): A, B, C, D (ilk aşama) ve E tamamlandı. Geriye gerçek bir host'ta deneme kaldı: `docs/notes/2026-12-10-m5-host-trial.md`.
 
 - **A:** bu repo, PR #2 (`sandboxes_dir`).
 - **B + C:** cdalar/onctl#1516: VM başına nftables kuralları, debugfs ile CA ve proxy ayarları, sandbox dosyası.
@@ -75,7 +75,7 @@ Durum (2026-12-10): A, B, C, D (ilk aşama) ve E tamamlandı. Geriye gerçek bir
 
 ### D. Secret'ların yeri ve taşınması
 
-Araştırma: `docs/research/2026-12-10-secret-management.md`. Claude Code bulut oturumları, OpenShell, E2B, Docker Sandboxes ve Modal'ın hepsi aynı deseni kullanıyor: gerçek secret sandbox'ın dışında durur, dışarı giden istekte proxy tarafından eklenir, sandbox yalnızca bir yer tutucu görür.
+Araştırma: `docs/notes/2026-12-10-secret-management.md`. Claude Code bulut oturumları, OpenShell, E2B, Docker Sandboxes ve Modal'ın hepsi aynı deseni kullanıyor: gerçek secret sandbox'ın dışında durur, dışarı giden istekte proxy tarafından eklenir, sandbox yalnızca bir yer tutucu görür.
 
 **Önerilen iki aşama:**
 
