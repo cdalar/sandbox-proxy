@@ -1,87 +1,166 @@
 # sandbox-proxy
 
-An egress proxy for AI agent sandboxes. It runs on the host, outside the sandbox
-(e.g. a Firecracker microVM), and is the sandbox's only way out to the network.
+[![ci](https://github.com/cdalar/sandbox-proxy/actions/workflows/ci.yml/badge.svg)](https://github.com/cdalar/sandbox-proxy/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/cdalar/sandbox-proxy)](https://github.com/cdalar/sandbox-proxy/releases)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-Goal: the agent never holds real secrets, and can only reach what its task needs.
+**Let a coding agent use your credentials without giving them to it.**
 
-| Feature | Status |
+sandbox-proxy is an egress proxy for AI agent sandboxes. It runs on the host,
+outside the sandbox, as the sandbox's only way out to the network. The agent
+works with placeholder credentials; the proxy swaps in the real ones, and only
+for the hosts and repositories you allow.
+
+```mermaid
+flowchart LR
+  subgraph sandbox["Sandbox (a microVM)"]
+    agent["Coding agent<br/>placeholder credentials"]
+  end
+  subgraph host["Your host"]
+    proxy["sandbox-proxy<br/>policy + audit log"]
+    secrets[("Real credentials")] --> proxy
+  end
+  agent -->|only way out| proxy
+  proxy -->|real credential added| ok["Allowed: your LLM API,<br/>your Git repository"]
+  proxy -. denied .-x no["Everything else"]
+```
+
+## Why
+
+An agent that runs code you haven't read can be talked into things: a
+malicious README, issue or dependency can tell it to send your tokens
+somewhere. A sandbox protects your machine, but not a token you put inside it.
+
+| Risk | What sandbox-proxy does |
 |---|---|
-| HTTP CONNECT + plain HTTP proxy, host allowlist, JSONL audit log | done (M1) |
-| Own CA, TLS interception, credential injection | done (M2) |
-| GitHub repo scoping (REST + git smart-HTTP), GraphQL blocked | done (M3) |
-| Per-sandbox policy (source IP / proxy token) | done (M4) |
-| Sandboxes added/removed at runtime from a directory | done (M5-A) |
+| The agent leaks a token | It never has one. It sees a placeholder. |
+| The agent sends your code to a stranger | It can only reach the hosts you list. |
+| A token opens more than the task needs | Requests are limited to the repositories you list, whatever the token can do. |
+| The agent deletes a branch or rewrites a tag with git | Pushes can only create and update branches. |
+| You can't tell what happened | Every connection and every checked request is a line in an audit log. |
 
-See [docs/plans/2026-12-09-sandbox-proxy-plan.md](docs/plans/2026-12-09-sandbox-proxy-plan.md) (Turkish).
+It is one static Go binary with a YAML file, and works with any sandbox whose
+traffic you can force through it.
 
-## Usage
+## Quick start
+
+Try it on your own machine, without a sandbox. Get a Linux binary from the
+[releases page](https://github.com/cdalar/sandbox-proxy/releases), or build it
+with Go:
 
 ```sh
 go install github.com/cdalar/sandbox-proxy/cmd/sandbox-proxy@latest
-sandbox-proxy -config config.example.yaml
-HTTPS_PROXY=http://task-42:TOKEN@10.0.0.1:3128 curl https://api.anthropic.com   # allowed
-HTTPS_PROXY=http://task-42:TOKEN@10.0.0.1:3128 curl https://example.com         # 403
 ```
 
-Every client must match a configured sandbox, by `source_ip`, by `token` (the
-password of HTTP Basic `Proxy-Authorization`; the user name is ignored) or by
-both. A client matching none gets 407 and reaches nothing. Each sandbox has its
-own allowlist and credentials, and every audit line names the sandbox. Several
-sandboxes may share a source IP only if each has a token.
+Write `config.yaml`:
 
-With `sandboxes_dir`, each `*.yaml` file in that directory is one more sandbox
-(same fields as an entry of `sandboxes`). The directory is checked every second,
-so a host can add a sandbox when it starts a VM and remove it when it destroys
-the VM, without restarting the proxy. Write files atomically (write elsewhere,
-then rename). A file that is invalid or conflicts with an earlier sandbox is
-skipped and logged; the others keep working.
+```yaml
+listen: 127.0.0.1:3128
+ca: {cert: ca.crt, key: ca.key}   # created on first start
+sandboxes:
+  - id: demo
+    token: {from_env: DEMO_TOKEN}
+    allow:
+      - host: example.com
+      - host: httpbin.org
+        inject: {header: Authorization, prefix: "Bearer ", from_env: API_KEY}
+```
 
-A rule with `inject` makes the proxy terminate TLS for that host with a leaf
-signed by its own CA (created on first start; the key is written with mode 0600)
-and set the header from a secret the sandbox never sees. The secret is read on
-every request, so rotating the file needs no restart. Sandboxes must trust
-`ca.crt`. Rules without `inject` pass TLS through untouched, and plain HTTP to an
-`inject` host is refused so a credential is never sent in cleartext.
+Start it with a pretend secret:
 
-`github_repos` (only on `api.github.com` and `github.com`) also intercepts TLS
-and allows only paths that name one of the listed repositories:
-`/repos/{owner}/{repo}/...` on the API and git smart-HTTP / LFS paths on
-github.com. Everything else is denied, including `/graphql` (the repository is in
-the body) and cross-repository endpoints such as `/search` or `/user`. Paths that
-are not canonical (dot segments, `//`, encoded slashes) are denied. Writes to
-refs are limited to branches: a git push that deletes a ref or updates anything
-outside `refs/heads/` (tags, notes) is denied as a whole, and so are the same
-changes through the API's `/repos/{owner}/{repo}/git/refs` (DELETE, or a
-non-branch ref in POST or PATCH). Other API endpoints that touch refs, such as
-releases (which create tags) or branch renames, are left to the token's
-permissions. Use
-`inject: {basic_user: x-access-token, ...}` on github.com for git. Block SSH
-(port 22) at the firewall so git cannot go around the proxy.
+```sh
+DEMO_TOKEN=letmein API_KEY=the-real-secret sandbox-proxy -config config.yaml
+```
 
-`azure_devops_repos` (any host: Azure DevOps Server or dev.azure.com) works the
-same way for Azure DevOps. Each entry is `collection/project/repo`, where the
-collection is the path before the project (`DefaultCollection`,
-`tfs/DefaultCollection`, or the organization on dev.azure.com). Only git
-(`/{collection}/{project}/_git/{repo}/...`) and the REST API's repository paths
-(`/{collection}/{project}/_apis/git/repositories/{repo}/...`) are allowed, with
-the repository named by name: a repository ID could be any repository. Paths
-match without regard to case, as Azure DevOps matches them. Pushes are limited
-to branches as above, over git and over the REST API's `refs` and `pushes`
-endpoints; `annotatedtags` is denied. Inject the PAT with
-`inject: {basic_user: pat, ...}`. Completing a pull request with
-`deleteSourceBranch` is left to the PAT's permissions.
+In another terminal, be the agent:
 
-`upstream_ca` adds a PEM file of root certificates the proxy trusts when it
-connects to intercepted hosts, for servers with certificates from an internal
-CA.
+```sh
+export HTTPS_PROXY=http://demo:letmein@127.0.0.1:3128
 
-Hosts match exactly (case-insensitive), on any port unless the rule lists
-`ports`. List them for a host that also serves things the sandbox must not reach,
-such as an LLM server on the proxy's own machine: without `ports` the sandbox
-would reach everything listening there. The proxy alone cannot stop a
-sandbox from bypassing it: firewall the sandbox so its only egress is the proxy.
+curl https://example.com      # works
+curl https://github.com       # 403: not on the list
+
+# Sends a placeholder. httpbin answers with the headers it received:
+curl --cacert ca.crt -H "Authorization: Bearer placeholder" https://httpbin.org/headers
+#   "Authorization": "Bearer the-real-secret"
+```
+
+What happened is in the audit log, here on the proxy's stderr:
+
+```json
+{"sandbox":"demo","client":"127.0.0.1:59523","method":"CONNECT","host":"github.com","path":"","decision":"deny","status":403}
+```
+
+> httpbin repeats what it was sent, which is handy here and wrong for real
+> use: never add a credential for a host that can echo it back.
+
+## How it works
+
+1. **Who is asking?** Each sandbox is recognized by its source IP, a token, or
+   both. Anyone else gets a 407 and reaches nothing.
+2. **May it go there?** The host, and the port if you list ports, must be in
+   that sandbox's `allow` list. Otherwise: 403.
+3. **Is a credential or repository rule involved?** If not, the encrypted
+   connection passes through untouched and the proxy can't read it.
+4. **If so,** the proxy opens the TLS connection with its own CA, checks the
+   request, sets the credential and sends it on over TLS. The sandbox has to
+   trust that CA; its key never leaves the host.
+
+Credentials are read again for every request, so rotating a file needs no
+restart.
+
+## Example: an agent on one GitHub repository
+
+```yaml
+sandboxes:
+  - id: task-42
+    source_ip: 172.16.0.2
+    token: {from_file: /run/sandbox-proxy/task-42/proxy-token}
+    allow:
+      - host: api.anthropic.com
+        inject: {header: x-api-key, from_file: /run/sandbox-proxy/task-42/anthropic-key}
+      - host: github.com              # git clone, fetch, push: this repository only
+        github_repos: [acme/shop]
+        inject: {basic_user: x-access-token, from_file: /run/sandbox-proxy/task-42/gh-token}
+      - host: api.github.com          # the REST API: this repository only
+        github_repos: [acme/shop]
+        inject: {header: Authorization, prefix: "Bearer ", from_file: /run/sandbox-proxy/task-42/gh-token}
+```
+
+Azure DevOps (Server and Services) works the same way with
+`azure_devops_repos`, and a local LLM is a host with `ports`. Every option is in
+the [configuration reference](docs/configuration.md).
+
+## The proxy alone is not enough
+
+`HTTPS_PROXY` is a request, not a wall: a program can ignore it. **Firewall the
+sandbox so that the proxy is the only address it can reach.** The
+[deployment guide](docs/deployment.md) has working nftables rules.
+
+If your sandboxes are Firecracker microVMs, [onctl](https://github.com/cdalar/onctl)
+does all of it (the VM, the firewall, the CA, the policy and the cleanup):
+
+```sh
+onctl -p fc claude --egress proxy --repo acme/shop --task "Fix the login bug"
+```
+
+## Documentation
+
+| | |
+|---|---|
+| [Configuration](docs/configuration.md) | Every option, the repository rules, sandboxes at runtime, the audit log |
+| [Deployment](docs/deployment.md) | systemd, the firewall, trusting the CA, using it with onctl, troubleshooting |
+| [Security model](docs/security-model.md) | What it protects against, and what it doesn't |
+| [Contributing](CONTRIBUTING.md) | Building, testing and releasing; where things are in the code |
+| [Reporting a vulnerability](SECURITY.md) | Please do it privately |
+
+## Status
+
+Young: used with onctl on Firecracker hosts, with GitHub, Azure DevOps Server,
+Claude Code and OpenCode. The configuration format may still change before 1.0;
+releases say so when it does. GitHub Enterprise Server has no repository rules
+yet.
 
 ## License
 
-Apache-2.0
+[Apache-2.0](LICENSE)

@@ -1,0 +1,40 @@
+name: release
+
+# A v* tag publishes Linux binaries with checksums.txt. onctl's offline
+# bundle (onctl offline-bundle build) downloads one of these releases, so
+# keep the names: sandbox-proxy-linux-<arch>.tar.gz, holding sandbox-proxy.
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - run: go test ./...
+      # A proxy that holds credentials isn't released with a known
+      # vulnerability it calls, in Go's own packages included.
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
+      - name: Build
+        run: |
+          set -euo pipefail
+          mkdir dist
+          for arch in amd64 arm64; do
+            dir=$(mktemp -d)
+            CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags '-s -w' -o "$dir/sandbox-proxy" ./cmd/sandbox-proxy
+            cp LICENSE README.md config.example.yaml "$dir/"
+            tar -czf "dist/sandbox-proxy-linux-$arch.tar.gz" -C "$dir" sandbox-proxy LICENSE README.md config.example.yaml
+          done
+          cd dist && sha256sum -- *.tar.gz | tee checksums.txt
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
