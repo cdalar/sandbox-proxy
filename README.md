@@ -17,6 +17,8 @@ See [docs/plans/2026-12-09-sandbox-proxy-plan.md](docs/plans/2026-12-09-sandbox-
 
 ## Usage
 
+Linux binaries are on the [releases page](https://github.com/cdalar/sandbox-proxy/releases), or with Go:
+
 ```sh
 go install github.com/cdalar/sandbox-proxy/cmd/sandbox-proxy@latest
 sandbox-proxy -config config.example.yaml
