@@ -17,7 +17,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          # Not go.mod's: that is the oldest Go that builds it, and a
+          # release needs the newest one's security fixes.
+          go-version: stable
           check-latest: true
       - run: go test ./...
       # A proxy that holds credentials isn't released with a known
