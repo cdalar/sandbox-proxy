@@ -151,6 +151,7 @@ onctl -p fc claude --egress proxy --repo acme/shop --task "Fix the login bug"
 | [Configuration](docs/configuration.md) | Every option, the repository rules, sandboxes at runtime, the audit log |
 | [Deployment](docs/deployment.md) | systemd, the firewall, trusting the CA, using it with onctl, troubleshooting |
 | [Security model](docs/security-model.md) | What it protects against, and what it doesn't |
+| [Roadmap](docs/roadmap.md) | What comes next: short-lived GitHub tokens, credentials off the host, tested policies |
 | [Contributing](CONTRIBUTING.md) | Building, testing and releasing; where things are in the code |
 | [Reporting a vulnerability](SECURITY.md) | Please do it privately |
 
@@ -159,7 +160,7 @@ onctl -p fc claude --egress proxy --repo acme/shop --task "Fix the login bug"
 Young: used with onctl on Firecracker hosts, with GitHub, Azure DevOps Server,
 Claude Code and OpenCode. The configuration format may still change before 1.0;
 releases say so when it does. GitHub Enterprise Server has no repository rules
-yet.
+yet. What comes next is in the [roadmap](docs/roadmap.md).
 
 ## License
 
