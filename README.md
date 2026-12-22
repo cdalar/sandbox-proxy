@@ -36,7 +36,7 @@ somewhere. A sandbox protects your machine, but not a token you put inside it.
 | The agent leaks a token | It never has one. It sees a placeholder. |
 | The agent sends your code to a stranger | It can only reach the hosts you list. |
 | A token opens more than the task needs | Requests are limited to the repositories you list, whatever the token can do. |
-| The agent deletes a branch or rewrites a tag with git | Pushes can only create and update branches. |
+| The agent deletes a branch, force-pushes over it or rewrites a tag with git | Pushes can only create branches and add to them. |
 | You can't tell what happened | Every connection and every checked request is a line in an audit log. |
 
 It is one static Go binary with a YAML file, and works with any sandbox whose

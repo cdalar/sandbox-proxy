@@ -95,9 +95,23 @@ gh api repos/acme/shop/pulls -f title="Fix login" -f head=fix-login -f base=main
 **Pushes can only create or update branches.** Deleting a ref, or touching a tag
 or anything else outside `refs/heads/`, is refused, over git and over the API's
 ref endpoints (`git/refs` on GitHub; `refs`, `pushes` and `annotatedtags` on
-Azure DevOps). A force push to a branch is still possible, and so are other API
-calls that change refs, such as merging a pull request or creating a release.
-Limit those with the token's permissions and with branch protection.
+Azure DevOps). Other API calls that change refs are still possible, such as
+merging a pull request or creating a release. Limit those with the token's
+permissions and with branch protection.
+
+**Pushes can only add to a branch.** A force push that takes commits away, after
+an amend, a rebase or a reset, is refused. Git doesn't say whether a push is
+forced, so the proxy looks for proof that it isn't: the pushed commits must lead
+back to the commit the branch is at. Without that proof the push is refused, also
+in these harmless cases:
+
+- **Fast-forwarding a branch to commits the server already has,** such as moving
+  a branch up to `main`. The push then doesn't contain them. Use
+  `git merge --no-ff` instead.
+- **Updating a branch with Azure DevOps' `refs` API,** or with commits that name
+  their own parents in its `pushes` API. Use git.
+- **More than 32 MB of commits** (messages, not files) in one push. Push them in
+  parts.
 
 ## Adding and removing sandboxes at runtime
 

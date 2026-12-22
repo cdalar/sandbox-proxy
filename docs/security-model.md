@@ -14,7 +14,8 @@ Given a firewall that makes the proxy the only way out
   Anything not listed is denied, and a client that isn't recognized gets nothing.
 - **The repository limit doesn't depend on the token.** Even a token for your
   whole account only works for the listed repositories.
-- **A git push can't delete a branch or change a tag.**
+- **A push can't delete a branch, take commits away from it (a force push), or
+  change a tag.** What is already on a branch stays there.
 - **What it did is in the audit log**, denials too: each request for intercepted
   hosts and plain HTTP, each connection for the ones that pass through.
 
@@ -28,7 +29,7 @@ path it can't read unambiguously is refused.
   repository, or call an LLM, can put your code there. Allow little, and prefer
   hosts whose content only you control.
 - **A credential can be used, though not seen.** Within the policy the agent can
-  do what the token can: force-push to a branch, merge a pull request, spend
+  do what the token can: add commits to any branch, merge a pull request, spend
   money on an API. Give it a token with few permissions, and protect your
   branches.
 - **A server that repeats its request gives the credential away.** Don't use
@@ -38,7 +39,7 @@ path it can't read unambiguously is refused.
   check what is spoken there. Where many sites share a server (a CDN), a client
   may be able to ask that server for another site.
 - **Inside allowed requests, bodies aren't read,** except to find which refs a
-  request changes.
+  request changes, and whether that only adds commits.
 - **It isn't the sandbox.** Isolation from your machine comes from the microVM or
   container.
 
