@@ -6,7 +6,8 @@ today, see the [README](../README.md) and the other documents in this folder.
 ## Where it is
 
 The proxy itself is done: allowlist, audit log, its own CA, credential
-injection, GitHub and Azure DevOps repository rules, branch-only pushes, and a
+injection, GitHub and Azure DevOps repository rules, branch-only pushes
+without force, and a
 policy per sandbox added and removed at runtime. With
 [onctl](https://github.com/cdalar/onctl) it confines Firecracker microVMs and has
 run Claude Code on a real host with no real key inside the VM

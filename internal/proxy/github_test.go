@@ -109,6 +109,10 @@ func newRepoEnv(t *testing.T, makeRules func(secret string) []config.Rule) *gith
 		e.seen = append(e.seen, r.URL.Path+" "+r.Header.Get("Authorization"))
 		e.mu.Unlock()
 		if p := r.URL.Path; strings.HasSuffix(p, "/info/refs") || strings.HasSuffix(p, "/git-upload-pack") || strings.HasSuffix(p, "/git-receive-pack") {
+			if len(r.TransferEncoding) > 0 { // which net/http/cgi refuses
+				b, _ := io.ReadAll(r.Body)
+				r.Body, r.ContentLength, r.TransferEncoding = io.NopCloser(bytes.NewReader(b)), int64(len(b)), nil
+			}
 			backend.ServeHTTP(w, r)
 			return
 		}
@@ -338,7 +342,12 @@ func TestGitHubAPIRefsOnlyUpdateBranches(t *testing.T) {
 		{"POST", refs, `{"ref":"refs/tags/v1","sha":"abc"}`, 403},
 		{"POST", refs, `{"ref":"refs/tags/v1","Ref":"refs/heads/x"}`, 403}, // GitHub reads "ref"
 		{"POST", refs, `{"sha":"abc"}`, 403},
-		{"PATCH", refs + "/heads/x", `{"sha":"abc","force":true}`, 200},
+		{"PATCH", refs + "/heads/x", `{"sha":"abc"}`, 200},
+		{"PATCH", refs + "/heads/x", `{"sha":"abc","force":false}`, 200},
+		{"PATCH", refs + "/heads/x", `{"sha":"abc","force":true}`, 403},
+		{"PATCH", refs + "/heads/x", `{"sha":"abc","force":"true"}`, 403},
+		{"PATCH", refs + "/heads/x", `sha=abc&force=true`, 403},
+		{"POST", refs + "/heads/x", `{"sha":"abc","force":true}`, 403}, // the same as PATCH
 		{"PATCH", refs + "/tags/v1", `{"sha":"abc"}`, 403},
 		{"DELETE", refs + "/heads/x", "", 403},
 		{"DELETE", refs + "/tags/v1", "", 403},

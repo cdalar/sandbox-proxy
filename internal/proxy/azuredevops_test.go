@@ -125,6 +125,10 @@ func TestAzureDevOpsRESTRefs(t *testing.T) {
 		{"POST", repo + "/refs?api-version=7.0", `[{"name":"refs/heads/x","Name":"refs/tags/v1","newObjectId":"abc"}]`, 403}, // which one counts is ambiguous
 		{"POST", repo + "/refs?api-version=7.0", `[{"NAME":"refs/tags/v1","newObjectId":"abc"}]`, 403},                       // keys match without regard to case
 		{"POST", repo + "/pushes?api-version=7.0", `{"refUpdates":[{"name":"refs/heads/x","oldObjectId":"abc"}],"commits":[]}`, 200},
+		{"POST", repo + "/refs?api-version=7.0", `[{"name":"refs/heads/x","oldObjectId":"abc","newObjectId":"def"}]`, 403}, // may rewrite history
+		{"POST", repo + "/refs?api-version=7.0", `[{"name":"refs/heads/x","newObjectId":"def"}]`, 403},
+		{"POST", repo + "/pushes?api-version=7.0", `{"refUpdates":[{"name":"refs/heads/x","oldObjectId":"abc","newObjectId":"def"}],"commits":[]}`, 403},
+		{"POST", repo + "/pushes?api-version=7.0", `{"refUpdates":[{"name":"refs/heads/x","oldObjectId":"abc"}],"commits":[{"Parents":["def"]}]}`, 403},
 		{"POST", repo + "/pushes?api-version=7.0", `{"refUpdates":[{"name":"refs/tags/v1","oldObjectId":"abc"}],"commits":[]}`, 403},
 		{"POST", repo + "/annotatedtags?api-version=7.0", `{"name":"v1","taggedObject":{"objectId":"abc"}}`, 403},
 		{"GET", repo + "/refs?api-version=7.0", "", 200},

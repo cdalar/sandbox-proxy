@@ -89,9 +89,14 @@ func azureDevOpsRefs(req *http.Request, kind string, rest []string) string {
 			if reason := refUpdate(name, strings.Trim(id, "0") == ""); reason != "" {
 				return reason
 			}
+			// Nothing here shows whether an update is a fast-forward.
+			if !field(u, "oldObjectId", &id) || strings.Trim(id, "0") != "" {
+				return forcePush + name + "; push with git instead"
+			}
 		}
 	case "pushes":
 		// {"refUpdates": [{"name": ..., "oldObjectId": ...}], "commits": [...]}
+		// The commits go on top of oldObjectId, unless the body says otherwise.
 		var push map[string]json.RawMessage
 		var updates []map[string]json.RawMessage
 		if !readJSON(req, &push) || !field(push, "refUpdates", &updates) {
@@ -104,6 +109,18 @@ func azureDevOpsRefs(req *http.Request, kind string, rest []string) string {
 			}
 			if reason := refUpdate(name, false); reason != "" {
 				return reason
+			}
+			if hasField(u, "newObjectId") {
+				return forcePush + name + "; push with git instead"
+			}
+		}
+		var commits []map[string]json.RawMessage
+		if !field(push, "commits", &commits) {
+			return "malformed push request"
+		}
+		for _, c := range commits {
+			if hasField(c, "parents") {
+				return forcePush + "a commit names its parents; push with git instead"
 			}
 		}
 	}
@@ -132,4 +149,15 @@ func field(obj map[string]json.RawMessage, name string, v any) bool {
 		}
 	}
 	return n == 1 && json.Unmarshal(raw, v) == nil
+}
+
+// hasField reports whether obj has a key that matches name without regard to
+// case.
+func hasField(obj map[string]json.RawMessage, name string) bool {
+	for k := range obj {
+		if strings.EqualFold(k, name) {
+			return true
+		}
+	}
+	return false
 }

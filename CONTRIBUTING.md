@@ -24,6 +24,7 @@ CI runs these and `golangci-lint` on every pull request.
 | `internal/ca` | The CA and the certificates for intercepted hosts |
 | `internal/proxy/proxy.go` | Recognizing sandboxes, the allow list, interception, credentials, the audit log |
 | `internal/proxy/github.go`, `githubrefs.go` | GitHub's repository and branch rules |
+| `internal/proxy/fastforward.go` | Telling from a push's commits that it isn't a force push |
 | `internal/proxy/azuredevops.go` | The same for Azure DevOps |
 
 `docs/notes` has the original design notes, in Turkish.
