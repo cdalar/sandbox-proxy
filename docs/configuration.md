@@ -22,7 +22,15 @@ an error, so a typo in a policy can't pass unnoticed. A complete example is
 | `id` | yes | Its name in the audit log. Unique. |
 | `source_ip` | one of these two | The address its connections come from. |
 | `token` | | The password it sends to the proxy: `http://anything:TOKEN@host:3128`. The user name is ignored. |
-| `allow` | no | What it may reach. Empty: nothing. |
+| `allow` | no | What it may reach, besides the defaults below. |
+| `go_modules` | no | `false` turns off the default Go module access. |
+
+By default every sandbox may also reach `proxy.golang.org` and
+`sum.golang.org` on port 443 (TLS passes through untouched), so `go build` and
+`go mod download` work. Set `go_modules: false` to remove them, or list either
+host in `allow` to override the default rule. Modules whose source is fetched
+directly from a VCS host need that host allowed too (or set `GOPROXY`
+accordingly).
 
 With both `source_ip` and `token`, both must match. Sandboxes can share a source
 IP only if each of them has a token.

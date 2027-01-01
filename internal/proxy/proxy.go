@@ -74,7 +74,10 @@ func (p *Proxy) SetSandboxes(sandboxes []config.Sandbox) {
 	sbs := make([]sandbox, len(sandboxes))
 	for i, c := range sandboxes {
 		m := make(map[string]config.Rule, len(c.Allow))
-		for _, r := range c.Allow {
+		for _, r := range c.DefaultRules() {
+			m[strings.ToLower(r.Host)] = r
+		}
+		for _, r := range c.Allow { // explicit rules override the defaults
 			m[strings.ToLower(r.Host)] = r
 		}
 		sbs[i] = sandbox{id: c.ID, ip: net.ParseIP(c.SourceIP), token: c.Token, rules: m}

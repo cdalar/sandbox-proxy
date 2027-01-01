@@ -49,6 +49,28 @@ type Sandbox struct {
 	Token *Source `yaml:"token"`
 	// Allow lists the destinations it may reach. Everything else is denied.
 	Allow []Rule `yaml:"allow"`
+	// GoModules controls the default access to the Go module ecosystem
+	// (see GoModuleHosts). Unset means enabled; set false to turn it off.
+	// A rule in Allow for one of those hosts takes precedence.
+	GoModules *bool `yaml:"go_modules"`
+}
+
+// GoModuleHosts are the hosts every sandbox may reach by default so that
+// `go build` and `go mod download` work: the module proxy (also serves
+// toolchain downloads) and the checksum database. TLS passes through them
+// untouched.
+var GoModuleHosts = []string{"proxy.golang.org", "sum.golang.org"}
+
+// DefaultRules returns the rules a sandbox gets without asking for them.
+func (s Sandbox) DefaultRules() []Rule {
+	if s.GoModules != nil && !*s.GoModules {
+		return nil
+	}
+	rules := make([]Rule, len(GoModuleHosts))
+	for i, h := range GoModuleHosts {
+		rules[i] = Rule{Host: h, Ports: []int{443}}
+	}
+	return rules
 }
 
 // CA holds the paths of the root certificate and key.

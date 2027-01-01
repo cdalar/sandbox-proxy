@@ -247,3 +247,24 @@ func TestForwardStreams(t *testing.T) {
 	}
 	close(read)
 }
+
+func TestGoModuleHostsAllowedByDefault(t *testing.T) {
+	off := false
+	p := New([]config.Sandbox{
+		{ID: "a", SourceIP: "127.0.0.1"},
+		{ID: "b", SourceIP: "127.0.0.2", GoModules: &off},
+		{ID: "c", SourceIP: "127.0.0.3", Allow: []config.Rule{{Host: "proxy.golang.org", Ports: []int{8443}}}},
+	}, nil, slog.New(slog.NewJSONHandler(io.Discard, nil)))
+	sbs := *p.sandboxes.Load()
+	for _, h := range []string{"proxy.golang.org", "sum.golang.org"} {
+		if r, ok := sbs[0].rules[h]; !ok || !r.AllowsPort("443") || r.AllowsPort("22") || r.Intercepts() {
+			t.Errorf("default sandbox: %s rule = %+v, %v", h, r, ok)
+		}
+		if _, ok := sbs[1].rules[h]; ok {
+			t.Errorf("go_modules: false still allows %s", h)
+		}
+	}
+	if r := sbs[2].rules["proxy.golang.org"]; !r.AllowsPort("8443") || r.AllowsPort("443") {
+		t.Errorf("explicit rule did not override the default: %+v", r)
+	}
+}
