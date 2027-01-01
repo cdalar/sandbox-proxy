@@ -22,7 +22,8 @@ sandboxes:
       - host: github.com
         github_repos: [cdalar/onctl]          # git clone/fetch/push of this repo only
         inject: {basic_user: x-access-token, from_file: /run/sandbox-proxy/task-42/gh-token}
-      - host: proxy.golang.org                # no inject: TLS passes through, allowlist only
+      # proxy.golang.org and sum.golang.org (Go modules) are allowed by default;
+      # set go_modules: false on a sandbox to turn that off.
       - host: ado.internal                    # Azure DevOps Server: git and REST of this repo only
         azure_devops_repos: [DefaultCollection/proj/repo]
         inject: {basic_user: pat, from_file: /run/sandbox-proxy/task-42/ado-pat}

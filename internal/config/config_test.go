@@ -139,3 +139,15 @@ func TestLoadSandboxes(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultRulesGoModules(t *testing.T) {
+	var sb Sandbox
+	got := sb.DefaultRules()
+	if len(got) != 2 || got[0].Host != "proxy.golang.org" || got[1].Host != "sum.golang.org" {
+		t.Fatalf("default rules = %+v", got)
+	}
+	off := false
+	if r := (Sandbox{GoModules: &off}).DefaultRules(); len(r) != 0 {
+		t.Fatalf("go_modules: false still gives %+v", r)
+	}
+}
