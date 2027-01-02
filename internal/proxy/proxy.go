@@ -60,8 +60,19 @@ func New(sandboxes []config.Sandbox, root *ca.CA, audit *slog.Logger) *Proxy {
 		// itself and decompresses, which drops Content-Length; the answer then
 		// has no length on a kept-alive connection, and the client waits for
 		// its end forever.
-		transport: &http.Transport{Proxy: nil, DialContext: d.DialContext, DisableCompression: true},
-		dial:      d.Dial,
+		// MaxIdleConnsPerHost: Go keeps 2 idle connections per host unless
+		// told otherwise, so a sandbox with more requests in flight than
+		// that reconnects to the upstream, with a TLS handshake when
+		// intercepting, for most of them. IdleConnTimeout: the ones kept
+		// are closed when unused, not held open for good.
+		transport: &http.Transport{
+			Proxy:               nil,
+			DialContext:         d.DialContext,
+			DisableCompression:  true,
+			MaxIdleConnsPerHost: 256,
+			IdleConnTimeout:     90 * time.Second,
+		},
+		dial: d.Dial,
 	}
 	p.SetSandboxes(sandboxes)
 	return p
